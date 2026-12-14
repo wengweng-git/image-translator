@@ -1,0 +1,444 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>图译 · 图片文字中文翻译</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <!-- Full-window Drag Overlay -->
+  <div id="dragOverlay" class="drag-overlay hidden">
+    <div class="drag-overlay-card">
+      <div class="drag-icon">🖼️</div>
+      <div class="drag-title">松开鼠标导入图片或文件夹</div>
+      <div class="drag-sub">支持 PNG / JPG / WEBP / BMP / TIFF</div>
+    </div>
+  </div>
+
+  <!-- Top Header -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">译</div>
+        <div class="brand-text">
+          <span class="brand-name">图译</span>
+          <span class="brand-tag">图片文字转中文</span>
+        </div>
+      </div>
+
+      <div class="divider-v"></div>
+
+      <div class="import-actions">
+        <button id="btnPickImages" class="btn btn-secondary" title="选择单张或多张图片">
+          <span class="ico">🖼️</span> 选择图片
+        </button>
+        <button id="btnPickFolderUpload" class="btn btn-secondary" title="选择整个文件夹中的所有图片">
+          <span class="ico">📁</span> 选择文件夹
+        </button>
+        <button id="btnLocalFolderModal" class="btn btn-ghost" title="直接读取本机磁盘文件夹路径，支持保存回原目录">
+          <span class="ico">📂</span> 本地路径导入
+        </button>
+      </div>
+
+      <input id="inputImages" type="file" accept="image/*" multiple hidden />
+      <input id="inputFolder" type="file" webkitdirectory directory multiple hidden />
+    </div>
+
+    <div class="topbar-right">
+      <div class="quick-lang-wrap" title="选择图片中的原文语言（翻译日漫建议选「日语/漫画」）">
+        <select id="quickSourceLang" class="select-topbar" aria-label="图片原文语言">
+          <option value="auto">原文：自动识别</option>
+          <option value="ja">原文：日语 / 漫画</option>
+          <option value="en">原文：英语</option>
+          <option value="ko">原文：韩语</option>
+          <option value="fr">原文：法语</option>
+          <option value="de">原文：德语</option>
+          <option value="es">原文：西班牙语</option>
+          <option value="ru">原文：俄语</option>
+        </select>
+      </div>
+
+      <button id="btnTranslateAll" class="btn btn-primary" disabled>
+        <span class="ico">✨</span> <span id="btnTranslateAllLabel">全部翻译</span>
+      </button>
+      <button id="btnStopBatch" class="btn btn-danger hidden">
+        <span class="ico">⏹</span> 停止
+      </button>
+
+      <div class="dropdown">
+        <button id="btnExportMenu" class="btn btn-secondary" disabled>
+          <span class="ico">📦</span> 导出结果 <span class="caret">▾</span>
+        </button>
+        <div id="exportDropdown" class="dropdown-menu hidden">
+          <button id="btnExportZip" class="dropdown-item">
+            <span>🗜️</span> 打包下载 ZIP（译图 + 对照文本）
+          </button>
+          <button id="btnSaveToFolder" class="dropdown-item">
+            <span>💾</span> 保存到本机文件夹
+          </button>
+          <div class="dropdown-sep"></div>
+          <button id="btnExportAllMd" class="dropdown-item">
+            <span>📝</span> 导出全部对照 Markdown
+          </button>
+          <button id="btnExportAllTxt" class="dropdown-item">
+            <span>📄</span> 导出全部中文 TXT
+          </button>
+        </div>
+      </div>
+
+      <button id="btnOpenSettings" class="btn btn-secondary" title="配置在线大模型 API（DeepSeek/通义千问/OpenAI等）与渲染参数">
+        <span class="ico">🤖</span> 模型 / API 设置
+      </button>
+      <button id="btnThemeToggle" class="btn btn-icon" title="切换深色/浅色主题">
+        <span id="themeIcon">🌙</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- Main 3-Pane Workspace -->
+  <main class="workspace">
+    <!-- Left Sidebar: Queue -->
+    <aside class="sidebar">
+      <div class="sidebar-header">
+        <div class="sidebar-title">
+          <span>图片队列</span>
+          <span id="queueCountBadge" class="badge">0</span>
+        </div>
+        <button id="btnClearQueue" class="btn-text-danger" disabled>清空</button>
+      </div>
+
+      <div id="batchProgressWrap" class="batch-progress hidden">
+        <div class="batch-progress-meta">
+          <span id="batchProgressText">翻译进度 0 / 0</span>
+          <span id="batchProgressPct">0%</span>
+        </div>
+        <div class="progress-track">
+          <div id="batchProgressBar" class="progress-fill" style="width: 0%"></div>
+        </div>
+      </div>
+
+      <div id="queueList" class="queue-list">
+        <div class="queue-empty">
+          还没有图片<br />点击上方按钮或直接拖入图片/文件夹
+        </div>
+      </div>
+    </aside>
+
+    <!-- Center Stage: Preview & Compare -->
+    <section class="stage">
+      <!-- Stage Toolbar -->
+      <div id="stageToolbar" class="stage-toolbar hidden">
+        <div class="stage-toolbar-left">
+          <div class="segmented" role="tablist" aria-label="视图模式">
+            <button class="seg-btn active" data-view="translated">中文译图</button>
+            <button class="seg-btn" data-view="slider">滑动对比</button>
+            <button class="seg-btn" data-view="side">并排对比</button>
+            <button class="seg-btn" data-view="original">仅看原图</button>
+          </div>
+
+          <label class="toggle-chip" title="在预览图上叠加显示识别区域编号（仅用于对照编辑，导出图片不含编号）">
+            <input id="chkShowBoxes" type="checkbox" />
+            <span>文字框定位</span>
+          </label>
+        </div>
+
+        <div class="stage-toolbar-right">
+          <div class="zoom-group">
+            <button id="btnZoomOut" class="btn btn-icon-sm" title="缩小">−</button>
+            <span id="zoomLabel" class="zoom-label">适应</span>
+            <button id="btnZoomIn" class="btn btn-icon-sm" title="放大">+</button>
+            <button id="btnZoomFit" class="btn btn-ghost-sm" title="适应窗口">重置</button>
+          </div>
+
+          <button id="btnTranslateCurrent" class="btn btn-primary-sm">
+            ✨ 翻译此图
+          </button>
+          <button id="btnDownloadCurrent" class="btn btn-secondary-sm" disabled title="下载当前翻译后的图片">
+            ⬇️ 下载译图
+          </button>
+        </div>
+      </div>
+
+      <!-- Stage Canvas Area -->
+      <div id="stageBody" class="stage-body">
+        <!-- Empty Welcome State -->
+        <div id="emptyState" class="empty-state">
+          <div class="empty-card">
+            <div class="empty-hero-icon">🖼️ ➔ 中</div>
+            <h1>拖入图片或整个文件夹，一键转为中文显示</h1>
+            <p>
+              内置本地免费 OCR 与自动中文翻译引擎，无需 API Key 开箱即用；<br />
+              支持原图位置中文融合渲染、中英双语对照编辑、批量文件夹处理与导出。
+            </p>
+            <div class="empty-actions">
+              <button id="emptyPickImages" class="btn btn-primary btn-lg">🖼️ 选择单张 / 多张图片</button>
+              <button id="emptyPickFolder" class="btn btn-secondary btn-lg">📁 选择整个文件夹</button>
+              <button id="emptyLocalPath" class="btn btn-ghost btn-lg">📂 输入本机文件夹路径</button>
+            </div>
+            <div class="empty-pills">
+              <span class="pill">免费本地 OCR</span>
+              <span class="pill">免 Key 自动翻译</span>
+              <span class="pill">可选视觉大模型 API</span>
+              <span class="pill">原位置中文覆盖渲染</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Active Image Viewer -->
+        <div id="viewerWrap" class="viewer-wrap hidden">
+          <!-- Loading Overlay -->
+          <div id="canvasLoading" class="canvas-loading hidden">
+            <div class="spinner"></div>
+            <div id="canvasLoadingText">正在识别文字并翻译为中文...</div>
+          </div>
+
+          <!-- Slider Compare / Single View Container -->
+          <div id="singleStage" class="single-stage">
+            <div id="imageFrame" class="image-frame">
+              <img id="imgBase" class="stage-img" alt="图片预览" draggable="false" />
+              <div id="compareClip" class="compare-clip hidden">
+                <img id="imgOverlay" class="stage-img" alt="中文译图" draggable="false" />
+              </div>
+              <div id="boxOverlayLayer" class="box-overlay-layer"></div>
+
+              <!-- Slider Divider -->
+              <div id="sliderHandle" class="slider-handle hidden" aria-label="拖动对比原图与译图">
+                <div class="slider-line"></div>
+                <div class="slider-knob">⇄</div>
+              </div>
+              <span id="badgeLeft" class="view-corner-badge left hidden">原图</span>
+              <span id="badgeRight" class="view-corner-badge right hidden">中文译图</span>
+            </div>
+          </div>
+
+          <!-- Side-by-Side Container -->
+          <div id="sideStage" class="side-stage hidden">
+            <div class="side-pane">
+              <div class="side-pane-label">原图</div>
+              <div class="side-img-wrap">
+                <img id="sideImgOrig" class="side-img" alt="原图" draggable="false" />
+                <div id="sideBoxOrig" class="box-overlay-layer"></div>
+              </div>
+            </div>
+            <div class="side-pane">
+              <div class="side-pane-label">中文译图</div>
+              <div class="side-img-wrap">
+                <img id="sideImgTrans" class="side-img" alt="中文译图" draggable="false" />
+                <div id="sideBoxTrans" class="box-overlay-layer"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Bottom Status Info Bar -->
+      <div id="stageFooter" class="stage-footer hidden">
+        <div id="stageFileMeta" class="footer-meta"></div>
+        <div id="stageEngineMeta" class="footer-meta"></div>
+      </div>
+    </section>
+
+    <!-- Right Inspector: Bilingual Text Cards & Inline Edit -->
+    <aside class="inspector">
+      <div class="inspector-header">
+        <div class="inspector-title">
+          <span>识别与译文</span>
+          <span id="blockCountBadge" class="badge">0</span>
+        </div>
+        <div class="inspector-actions">
+          <button id="btnCopyZh" class="btn btn-ghost-sm" disabled title="复制当前图片全部中文译文">复制中文</button>
+          <button id="btnCopyBilingual" class="btn btn-ghost-sm" disabled title="复制原文+译文对照">复制对照</button>
+        </div>
+      </div>
+
+      <div id="inspectorList" class="inspector-list">
+        <div class="inspector-empty">
+          选择图片并点击「翻译」后，<br />这里会显示识别到的原文与中文译文，支持直接编辑并重新渲染回图片。
+        </div>
+      </div>
+
+      <div id="inspectorFooter" class="inspector-footer hidden">
+        <div class="quick-render-row">
+          <label for="quickRenderMode">覆盖风格</label>
+          <select id="quickRenderMode" class="select-sm">
+            <option value="smart">智能融合背景</option>
+            <option value="solid">纯色遮罩覆盖</option>
+            <option value="overlay">半透明气泡标签</option>
+          </select>
+        </div>
+        <button id="btnApplyRerender" class="btn btn-primary btn-full">
+          🎨 应用修改并重新渲染图片
+        </button>
+      </div>
+    </aside>
+  </main>
+
+  <!-- Settings Modal -->
+  <div id="settingsModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+    <div class="modal-backdrop" data-close="settingsModal"></div>
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header">
+        <h2 id="settingsTitle">⚙️ 翻译与渲染设置</h2>
+        <button class="btn btn-icon-sm" data-close="settingsModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-section">
+          <h3>语言与翻译引擎</h3>
+          <div class="form-grid-2">
+            <div class="field">
+              <label for="setSourceLang">图片原文语言</label>
+              <select id="setSourceLang">
+                <option value="auto">自动检测（推荐）</option>
+                <option value="en">英语 (English)</option>
+                <option value="ja">日语 (日本語)</option>
+                <option value="ko">韩语 (한국어)</option>
+                <option value="fr">法语 (Français)</option>
+                <option value="de">德语 (Deutsch)</option>
+                <option value="es">西班牙语 (Español)</option>
+                <option value="ru">俄语 (Русский)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="setTargetLang">目标中文</label>
+              <select id="setTargetLang">
+                <option value="zh-CN">简体中文</option>
+                <option value="zh-TW">繁体中文</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="setEngine">翻译引擎</label>
+            <select id="setEngine">
+              <option value="auto">自动优选免费引擎（微软 → Google → MyMemory，免 API Key）</option>
+              <option value="bing">微软 Edge 翻译（免费，国内直连快速）</option>
+              <option value="google">Google 翻译（免费）</option>
+              <option value="mymemory">MyMemory 翻译（免费备用）</option>
+              <option value="llm_text">大模型 API 文本翻译（本地 OCR 定位 + 大模型高质量润色）</option>
+              <option value="llm_vision">视觉大模型端到端（直接传图给多模态模型识别并翻译）</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="llmConfigSection" class="form-section llm-section">
+          <div class="section-head-row">
+            <h3>大模型 API 配置（原生支持 GPT / Claude / Gemini 及兼容接口）</h3>
+            <div class="preset-chips">
+              <button type="button" class="chip-btn" data-preset="gpt">GPT (OpenAI)</button>
+              <button type="button" class="chip-btn" data-preset="claude">Claude</button>
+              <button type="button" class="chip-btn" data-preset="gemini">Gemini</button>
+              <button type="button" class="chip-btn" data-preset="deepseek">DeepSeek</button>
+              <button type="button" class="chip-btn" data-preset="qwen">通义千问</button>
+              <button type="button" class="chip-btn" data-preset="siliconflow">硅基流动</button>
+              <button type="button" class="chip-btn" data-preset="ollama">本地 Ollama</button>
+            </div>
+          </div>
+          <div class="form-grid-2">
+            <div class="field">
+              <label for="setLlmBaseUrl">API Base URL</label>
+              <input id="setLlmBaseUrl" type="text" placeholder="https://api.openai.com/v1" />
+            </div>
+            <div class="field">
+              <label for="setLlmModel">模型名称 (Model)</label>
+              <input id="setLlmModel" type="text" placeholder="gpt-4o-mini / claude-sonnet-4-5 / gemini-2.5-flash" />
+            </div>
+          </div>
+          <div class="field">
+            <label for="setLlmApiKey">API Key <span id="apiKeyStatus" class="hint-inline"></span></label>
+            <input id="setLlmApiKey" type="password" placeholder="留空表示保持已保存的 Key 不变；本地 Ollama 可不填" />
+          </div>
+        </div>
+
+        <div class="form-section">
+          <h3>中文覆盖渲染与 OCR 排版</h3>
+          <div class="form-grid-2">
+            <div class="field">
+              <label for="setRenderMode">译文覆盖风格</label>
+              <select id="setRenderMode">
+                <option value="smart">智能融合背景（推荐：纯色无痕填充 + 复杂图修复）</option>
+                <option value="solid">纯色遮罩覆盖（最清晰，适合文档/截图）</option>
+                <option value="overlay">半透明气泡标签（保留背景纹理）</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="setFontId">中文字体</label>
+              <select id="setFontId">
+                <option value="auto">自动选择系统最佳中文字体</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="setOcrQuality">本地 OCR 识别精度</label>
+            <select id="setOcrQuality">
+              <option value="balanced">标准高精度（PP-OCRv6 Small，日漫竖排检测全且快，推荐）</option>
+              <option value="medium">深度增强（PP-OCRv6 Medium，适合大字海报/艺术体，较慢）</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="setFontScale">字号缩放比例：<strong id="fontScaleVal">1.00x</strong></label>
+            <input id="setFontScale" type="range" min="0.7" max="1.4" step="0.05" value="1.0" />
+          </div>
+
+          <div class="checkbox-row">
+            <label class="checkbox-label">
+              <input id="setMergeLines" type="checkbox" checked />
+              <span>自动合并相邻段落行（让长句/漫画气泡翻译更连贯自然）</span>
+            </label>
+            <label class="checkbox-label">
+              <input id="setSkipChinese" type="checkbox" />
+              <span>跳过纯中文区域（仅在翻译中英混排截图时建议开启；翻译日文/漫画请关闭）</span>
+            </label>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" data-close="settingsModal">取消</button>
+        <button id="btnSaveSettings" class="btn btn-primary">保存设置</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Local Folder Import Modal -->
+  <div id="folderModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="folderTitle">
+    <div class="modal-backdrop" data-close="folderModal"></div>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2 id="folderTitle">📂 从本机文件夹批量导入</h2>
+        <button class="btn btn-icon-sm" data-close="folderModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">直接扫描本机磁盘上的文件夹（不会复制原图），支持包含子文件夹，翻译后可一键保存回原目录下的 <code>translated_zh</code> 文件夹。</p>
+        <div class="field">
+          <label for="inputLocalFolderPath">文件夹路径</label>
+          <div class="input-with-btn">
+            <input id="inputLocalFolderPath" type="text" placeholder="例如：D:\Pictures\Manga 或点击右侧浏览" />
+            <button id="btnBrowseNativeFolder" type="button" class="btn btn-secondary">浏览...</button>
+          </div>
+        </div>
+        <div class="checkbox-row">
+          <label class="checkbox-label">
+            <input id="chkRecursive" type="checkbox" checked />
+            <span>包含子文件夹中的所有图片</span>
+          </label>
+          <label class="checkbox-label">
+            <input id="chkAutoStartBatch" type="checkbox" checked />
+            <span>导入后立即开始批量翻译</span>
+          </label>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" data-close="folderModal">取消</button>
+        <button id="btnConfirmImportFolder" class="btn btn-primary">扫描并导入</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toastContainer" class="toast-container"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

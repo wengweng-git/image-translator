@@ -1,0 +1,20 @@
+# Python virtual environment & caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+
+# Local user config (may contain API keys!)
+config.json
+
+# Runtime user images, rendered cache & exports
+data/
+exports/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

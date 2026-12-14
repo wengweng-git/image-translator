@@ -1,0 +1,597 @@
+"""Local Web Application for Image Translation (OCR + Translate + Chinese Inpainting Render)."""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import os
+import re
+import shutil
+import threading
+import time
+import uuid
+import webbrowser
+import zipfile
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from backend.config import (
+    BASE_DIR,
+    SUPPORTED_IMAGE_EXTENSIONS,
+    discover_fonts,
+    load_settings,
+    update_settings,
+)
+from backend.ocr_engine import load_pil_image, run_ocr
+from backend.renderer import render_translated_image
+from backend.translator import ocr_and_translate_llm_vision, translate_blocks
+
+DATA_DIR = BASE_DIR / "data"
+UPLOAD_DIR = DATA_DIR / "uploads"
+RENDER_DIR = DATA_DIR / "rendered"
+STATIC_DIR = BASE_DIR / "static"
+
+UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+RENDER_DIR.mkdir(parents=True, exist_ok=True)
+
+app = FastAPI(title="图译 · 图片文字中文翻译", version="1.0.0")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# In-memory store for current session items
+_STATE_LOCK = threading.Lock()
+_SETTINGS = load_settings()
+_ITEMS: Dict[str, Dict[str, Any]] = {}
+_ITEM_ORDER: List[str] = []
+
+
+def _sanitize_rel_path(name: str) -> str:
+    cleaned = name.replace("\\", "/").strip("/")
+    parts = [p for p in cleaned.split("/") if p and p not in (".", "..")]
+    return "/".join(parts) if parts else f"image_{uuid.uuid4().hex[:8]}.png"
+
+
+def _item_public_view(item: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "id": item["id"],
+        "name": item["name"],
+        "rel_path": item["rel_path"],
+        "source_folder": item.get("source_folder", ""),
+        "status": item["status"],
+        "error": item.get("error", ""),
+        "width": item.get("width", 0),
+        "height": item.get("height", 0),
+        "blocks": item.get("blocks", []),
+        "used_engine": item.get("used_engine", ""),
+        "elapsed_ms": item.get("elapsed_ms", 0),
+        "render_version": item.get("render_version", 0),
+        "has_translated": bool(item.get("translated_path") and os.path.isfile(item["translated_path"])),
+        "original_url": f"/api/items/{item['id']}/original",
+        "translated_url": (
+            f"/api/items/{item['id']}/translated?v={item.get('render_version', 0)}"
+            if item.get("translated_path") and os.path.isfile(item["translated_path"])
+            else ""
+        ),
+    }
+
+
+def _register_image_file(
+    file_path: Path,
+    display_name: str,
+    rel_path: str,
+    source_folder: str = "",
+    managed_upload: bool = False,
+) -> Dict[str, Any]:
+    item_id = uuid.uuid4().hex[:12]
+    try:
+        pil_img = load_pil_image(str(file_path))
+        width, height = pil_img.size
+    except Exception:
+        width, height = 0, 0
+
+    item = {
+        "id": item_id,
+        "name": display_name,
+        "rel_path": rel_path,
+        "original_path": str(file_path),
+        "translated_path": "",
+        "source_folder": source_folder,
+        "managed_upload": managed_upload,
+        "status": "pending",  # pending | processing | done | error
+        "error": "",
+        "width": width,
+        "height": height,
+        "blocks": [],
+        "used_engine": "",
+        "elapsed_ms": 0,
+        "render_version": 0,
+    }
+    with _STATE_LOCK:
+        _ITEMS[item_id] = item
+        _ITEM_ORDER.append(item_id)
+    return item
+
+
+def _cleanup_item_files(item: Dict[str, Any]) -> None:
+    if item.get("managed_upload") and item.get("original_path"):
+        try:
+            Path(item["original_path"]).unlink(missing_ok=True)
+        except Exception:
+            pass
+    if item.get("translated_path"):
+        try:
+            Path(item["translated_path"]).unlink(missing_ok=True)
+        except Exception:
+            pass
+
+
+# ---- Pydantic Models ----
+
+class ImportFolderRequest(BaseModel):
+    folder_path: str
+    recursive: bool = True
+
+
+class RerenderRequest(BaseModel):
+    blocks: List[Dict[str, Any]]
+    render_mode: Optional[str] = None
+    font_id: Optional[str] = None
+    font_scale: Optional[float] = None
+
+
+class ExportRequest(BaseModel):
+    item_ids: Optional[List[str]] = None
+    include_text: bool = True
+
+
+class SaveToFolderRequest(BaseModel):
+    output_folder: str = ""
+    item_ids: Optional[List[str]] = None
+
+
+# ---- API Routes ----
+
+@app.get("/api/health")
+def health_check() -> Dict[str, Any]:
+    return {"status": "ok", "items": len(_ITEMS)}
+
+
+@app.get("/api/settings")
+def get_settings_api() -> Dict[str, Any]:
+    with _STATE_LOCK:
+        pub = _SETTINGS.to_public_dict()
+    return {
+        "settings": pub,
+        "fonts": discover_fonts(),
+    }
+
+
+@app.post("/api/settings")
+def update_settings_api(patch: Dict[str, Any]) -> Dict[str, Any]:
+    global _SETTINGS
+    with _STATE_LOCK:
+        _SETTINGS = update_settings(_SETTINGS, patch)
+        pub = _SETTINGS.to_public_dict()
+    return {"settings": pub, "fonts": discover_fonts()}
+
+
+@app.post("/api/pick-folder")
+async def pick_folder_api() -> Dict[str, Any]:
+    """Open native OS folder picker dialog on the local machine."""
+    def _open_dialog() -> str:
+        try:
+            import tkinter as tk
+            from tkinter import filedialog
+
+            root = tk.Tk()
+            root.withdraw()
+            root.attributes("-topmost", True)
+            selected = filedialog.askdirectory(title="选择包含图片的文件夹")
+            root.destroy()
+            return selected or ""
+        except Exception:
+            return ""
+
+    folder = await asyncio.to_thread(_open_dialog)
+    return {"folder_path": folder}
+
+
+@app.post("/api/import-folder")
+async def import_folder_api(req: ImportFolderRequest) -> Dict[str, Any]:
+    raw_path = req.folder_path.strip().strip('"').strip("'")
+    if not raw_path:
+        raise HTTPException(status_code=400, detail="请输入有效的文件夹路径")
+
+    folder = Path(raw_path)
+    if not folder.exists() or not folder.is_dir():
+        raise HTTPException(status_code=404, detail=f"找不到文件夹：{raw_path}")
+
+    def _scan() -> List[Dict[str, Any]]:
+        iterator = folder.rglob("*") if req.recursive else folder.glob("*")
+        files = sorted(
+            [
+                p
+                for p in iterator
+                if p.is_file()
+                and p.suffix.lower() in SUPPORTED_IMAGE_EXTENSIONS
+                and "translated_zh" not in p.parts
+            ],
+            key=lambda p: str(p).lower(),
+        )
+        added = []
+        for fpath in files:
+            rel = str(fpath.relative_to(folder)).replace("\\", "/")
+            item = _register_image_file(
+                file_path=fpath,
+                display_name=fpath.name,
+                rel_path=rel,
+                source_folder=str(folder),
+                managed_upload=False,
+            )
+            added.append(_item_public_view(item))
+        return added
+
+    added_items = await asyncio.to_thread(_scan)
+    return {
+        "imported": len(added_items),
+        "folder": str(folder),
+        "items": added_items,
+    }
+
+
+@app.post("/api/upload")
+async def upload_images_api(
+    files: List[UploadFile] = File(...),
+    rel_paths: Optional[List[str]] = Form(default=None),
+) -> Dict[str, Any]:
+    added: List[Dict[str, Any]] = []
+    skipped = 0
+
+    for idx, up in enumerate(files):
+        orig_name = up.filename or f"image_{idx}.png"
+        ext = Path(orig_name).suffix.lower()
+        if ext not in SUPPORTED_IMAGE_EXTENSIONS:
+            skipped += 1
+            continue
+
+        rel_raw = rel_paths[idx] if (rel_paths and idx < len(rel_paths) and rel_paths[idx]) else orig_name
+        rel_clean = _sanitize_rel_path(rel_raw)
+        display_name = Path(rel_clean).name
+
+        save_name = f"{uuid.uuid4().hex[:12]}{ext}"
+        save_path = UPLOAD_DIR / save_name
+        content = await up.read()
+        save_path.write_bytes(content)
+
+        item = await asyncio.to_thread(
+            _register_image_file,
+            save_path,
+            display_name,
+            rel_clean,
+            "",
+            True,
+        )
+        added.append(_item_public_view(item))
+
+    return {"uploaded": len(added), "skipped": skipped, "items": added}
+
+
+@app.get("/api/items")
+def list_items_api() -> Dict[str, Any]:
+    with _STATE_LOCK:
+        items = [_item_public_view(_ITEMS[iid]) for iid in _ITEM_ORDER if iid in _ITEMS]
+    return {"items": items}
+
+
+@app.delete("/api/items/{item_id}")
+def delete_item_api(item_id: str) -> Dict[str, Any]:
+    with _STATE_LOCK:
+        item = _ITEMS.pop(item_id, None)
+        if item_id in _ITEM_ORDER:
+            _ITEM_ORDER.remove(item_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="图片不存在")
+    _cleanup_item_files(item)
+    return {"deleted": item_id}
+
+
+@app.delete("/api/items")
+def clear_items_api() -> Dict[str, Any]:
+    with _STATE_LOCK:
+        all_items = list(_ITEMS.values())
+        _ITEMS.clear()
+        _ITEM_ORDER.clear()
+    for it in all_items:
+        _cleanup_item_files(it)
+    return {"cleared": len(all_items)}
+
+
+@app.get("/api/items/{item_id}/original")
+def get_original_image(item_id: str) -> FileResponse:
+    with _STATE_LOCK:
+        item = _ITEMS.get(item_id)
+    if not item or not os.path.isfile(item["original_path"]):
+        raise HTTPException(status_code=404, detail="原图不存在")
+    return FileResponse(item["original_path"])
+
+
+@app.get("/api/items/{item_id}/translated")
+def get_translated_image(item_id: str) -> FileResponse:
+    with _STATE_LOCK:
+        item = _ITEMS.get(item_id)
+    if not item or not item.get("translated_path") or not os.path.isfile(item["translated_path"]):
+        raise HTTPException(status_code=404, detail="译图尚未生成")
+    return FileResponse(item["translated_path"], media_type="image/png")
+
+
+@app.post("/api/items/{item_id}/translate")
+async def translate_item_api(item_id: str) -> Dict[str, Any]:
+    with _STATE_LOCK:
+        item = _ITEMS.get(item_id)
+        if not item:
+            raise HTTPException(status_code=404, detail="图片不存在")
+        settings = _SETTINGS
+        item["status"] = "processing"
+        item["error"] = ""
+        orig_path = item["original_path"]
+
+    def _process() -> Dict[str, Any]:
+        t0 = time.perf_counter()
+        if settings.engine == "llm_vision":
+            blocks, (w, h) = ocr_and_translate_llm_vision(orig_path, settings)
+            used_engine = "视觉大模型端到端"
+        else:
+            blocks, (w, h), detected_lang = run_ocr(
+                orig_path,
+                merge_lines=settings.merge_lines,
+                skip_chinese=settings.skip_chinese,
+                min_confidence=settings.min_confidence,
+                source_lang=settings.source_lang,
+                ocr_quality=settings.ocr_quality,
+            )
+            blocks, used_engine = translate_blocks(blocks, settings, detected_lang=detected_lang)
+
+        rendered = render_translated_image(
+            image_path=orig_path,
+            blocks=blocks,
+            render_mode=settings.render_mode,
+            font_id=settings.font_id,
+            font_scale=settings.font_scale,
+        )
+        out_path = RENDER_DIR / f"{item_id}_zh.png"
+        rendered.save(str(out_path), format="PNG")
+        elapsed_ms = int((time.perf_counter() - t0) * 1000)
+        return {
+            "blocks": blocks,
+            "width": w,
+            "height": h,
+            "used_engine": used_engine,
+            "translated_path": str(out_path),
+            "elapsed_ms": elapsed_ms,
+        }
+
+    try:
+        res = await asyncio.to_thread(_process)
+        with _STATE_LOCK:
+            if item_id not in _ITEMS:
+                raise HTTPException(status_code=404, detail="图片已被移除")
+            it = _ITEMS[item_id]
+            it["blocks"] = res["blocks"]
+            it["width"] = res["width"]
+            it["height"] = res["height"]
+            it["used_engine"] = res["used_engine"]
+            it["translated_path"] = res["translated_path"]
+            it["elapsed_ms"] = res["elapsed_ms"]
+            it["render_version"] = int(time.time() * 1000)
+            it["status"] = "done"
+            it["error"] = ""
+            return {"item": _item_public_view(it)}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        with _STATE_LOCK:
+            if item_id in _ITEMS:
+                _ITEMS[item_id]["status"] = "error"
+                _ITEMS[item_id]["error"] = str(exc)
+        return JSONResponse(
+            status_code=500,
+            content={"detail": str(exc), "item": _item_public_view(_ITEMS[item_id]) if item_id in _ITEMS else None},
+        )
+
+
+@app.post("/api/items/{item_id}/rerender")
+async def rerender_item_api(item_id: str, req: RerenderRequest) -> Dict[str, Any]:
+    with _STATE_LOCK:
+        item = _ITEMS.get(item_id)
+        if not item:
+            raise HTTPException(status_code=404, detail="图片不存在")
+        settings = _SETTINGS
+        orig_path = item["original_path"]
+
+    render_mode = req.render_mode or settings.render_mode
+    font_id = req.font_id or settings.font_id
+    font_scale = req.font_scale if req.font_scale is not None else settings.font_scale
+
+    def _rerender() -> str:
+        rendered = render_translated_image(
+            image_path=orig_path,
+            blocks=req.blocks,
+            render_mode=render_mode,
+            font_id=font_id,
+            font_scale=font_scale,
+        )
+        out_path = RENDER_DIR / f"{item_id}_zh.png"
+        rendered.save(str(out_path), format="PNG")
+        return str(out_path)
+
+    out_path = await asyncio.to_thread(_rerender)
+    with _STATE_LOCK:
+        it = _ITEMS[item_id]
+        it["blocks"] = req.blocks
+        it["translated_path"] = out_path
+        it["render_version"] = int(time.time() * 1000)
+        it["status"] = "done"
+        return {"item": _item_public_view(it)}
+
+
+def _build_text_summaries(items: List[Dict[str, Any]]) -> tuple[str, str]:
+    md_lines = ["# 图片翻译汇总（中英对照）", ""]
+    zh_lines = []
+    for it in items:
+        md_lines.append(f"## {it['rel_path']}")
+        md_lines.append("")
+        zh_lines.append(f"===== {it['rel_path']} =====")
+        blocks = [b for b in it.get("blocks", []) if b.get("text") or b.get("translated")]
+        if not blocks:
+            md_lines.append("_（未检测到文本）_")
+            zh_lines.append("（未检测到文本）")
+        else:
+            for idx, b in enumerate(blocks, start=1):
+                orig = str(b.get("text", "")).replace("\n", " ")
+                zh = str(b.get("translated", "")).replace("\n", " ")
+                md_lines.append(f"{idx}. **译文**：{zh}  ")
+                md_lines.append(f"   原文：`{orig}`")
+                zh_lines.append(zh)
+        md_lines.append("")
+        zh_lines.append("")
+    return "\n".join(md_lines), "\n".join(zh_lines)
+
+
+def _unique_arcname(rel_path: str, seen: set[str]) -> str:
+    p = Path(rel_path)
+    stem = p.stem
+    parent = str(p.parent) if str(p.parent) != "." else ""
+    base = f"{parent}/{stem}_zh.png" if parent else f"{stem}_zh.png"
+    candidate = base
+    counter = 2
+    while candidate.lower() in seen:
+        candidate = f"{parent}/{stem}_zh_{counter}.png" if parent else f"{stem}_zh_{counter}.png"
+        counter += 1
+    seen.add(candidate.lower())
+    return candidate
+
+
+@app.post("/api/export-zip")
+def export_zip_api(req: ExportRequest) -> StreamingResponse:
+    with _STATE_LOCK:
+        if req.item_ids:
+            selected = [_ITEMS[iid] for iid in req.item_ids if iid in _ITEMS]
+        else:
+            selected = [_ITEMS[iid] for iid in _ITEM_ORDER if iid in _ITEMS]
+        done_items = [
+            it for it in selected
+            if it.get("translated_path") and os.path.isfile(it["translated_path"])
+        ]
+
+    if not done_items:
+        raise HTTPException(status_code=400, detail="暂无已翻译完成的图片可供导出")
+
+    buf = io.BytesIO()
+    seen_names: set[str] = set()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for it in done_items:
+            arcname = _unique_arcname(it["rel_path"], seen_names)
+            zf.write(it["translated_path"], arcname=arcname)
+        if req.include_text:
+            md_text, zh_text = _build_text_summaries(done_items)
+            zf.writestr("translations_bilingual.md", md_text.encode("utf-8"))
+            zf.writestr("translations_zh.txt", zh_text.encode("utf-8"))
+
+    buf.seek(0)
+    filename = f"translated_images_{time.strftime('%Y%m%d_%H%M%S')}.zip"
+    return StreamingResponse(
+        buf,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@app.post("/api/save-to-folder")
+async def save_to_folder_api(req: SaveToFolderRequest) -> Dict[str, Any]:
+    with _STATE_LOCK:
+        if req.item_ids:
+            selected = [_ITEMS[iid] for iid in req.item_ids if iid in _ITEMS]
+        else:
+            selected = [_ITEMS[iid] for iid in _ITEM_ORDER if iid in _ITEMS]
+        done_items = [
+            it for it in selected
+            if it.get("translated_path") and os.path.isfile(it["translated_path"])
+        ]
+
+    if not done_items:
+        raise HTTPException(status_code=400, detail="暂无已翻译完成的图片可供保存")
+
+    out_dir_str = req.output_folder.strip().strip('"').strip("'")
+    if not out_dir_str:
+        # Default to <first source_folder>/translated_zh or project exports folder
+        first_folder = next((it.get("source_folder") for it in done_items if it.get("source_folder")), "")
+        if first_folder:
+            out_dir = Path(first_folder) / "translated_zh"
+        else:
+            out_dir = BASE_DIR / "exports" / time.strftime("batch_%Y%m%d_%H%M%S")
+    else:
+        out_dir = Path(out_dir_str)
+
+    def _write_files() -> int:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        seen: set[str] = set()
+        count = 0
+        for it in done_items:
+            arc = _unique_arcname(it["rel_path"], seen)
+            target = out_dir / arc
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(it["translated_path"], target)
+            count += 1
+        md_text, zh_text = _build_text_summaries(done_items)
+        (out_dir / "translations_bilingual.md").write_text(md_text, encoding="utf-8")
+        (out_dir / "translations_zh.txt").write_text(zh_text, encoding="utf-8")
+        return count
+
+    saved_count = await asyncio.to_thread(_write_files)
+    return {"saved": saved_count, "output_folder": str(out_dir)}
+
+
+# Mount static frontend assets
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+@app.get("/")
+def serve_index() -> FileResponse:
+    return FileResponse(str(STATIC_DIR / "index.html"))
+
+
+def _open_browser_later(url: str) -> None:
+    time.sleep(1.2)
+    try:
+        webbrowser.open(url)
+    except Exception:
+        pass
+
+
+if __name__ == "__main__":
+    import argparse
+    import uvicorn
+
+    parser = argparse.ArgumentParser(description="图译 · 本地图片翻译 Web 应用")
+    parser.add_argument("--host", default="127.0.0.1", help="监听地址")
+    parser.add_argument("--port", type=int, default=8765, help="监听端口")
+    parser.add_argument("--no-browser", action="store_true", help="启动时不自动打开浏览器")
+    args = parser.parse_args()
+
+    url = f"http://{args.host}:{args.port}"
+    print(f"\n  图译 (Image Translator) 已启动：{url}\n")
+    if not args.no_browser:
+        threading.Thread(target=_open_browser_later, args=(url,), daemon=True).start()
+
+    uvicorn.run(app, host=args.host, port=args.port, log_level="info")
