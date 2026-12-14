@@ -171,3 +171,8 @@ image-translator/
     ├── styles.css          # Light & dark responsive theme / 浅色与深色样式
     └── app.js              # Interactive viewer, batch queue & export / 前端交互逻辑
 ```
+
+## License / 开源协议
+
+本项目基于 [MIT License](LICENSE) 开源，欢迎自由 Fork、使用与二次开发。
+
