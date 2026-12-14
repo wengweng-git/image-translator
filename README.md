@@ -2,14 +2,19 @@
 
 [简体中文](#简体中文说明) | [English](#english-guide)
 
-一个开箱即用的本地 Web 图片文字翻译工具：输入单张图片或整个文件夹，自动识别图中的外文（针对日漫竖排气泡与振假名深度优化）并翻译为中文，自然融合渲染回图片原位置，同时提供可编辑的双语对照面板。
+一个开箱即用的本地 Web **多语种图片文字翻译工具**：输入单张图片或整个文件夹，自动识别并翻译图片中的**英语、日语、韩语、法语、德语、西班牙语、俄语等数十种外文**为中文，自然融合渲染回图片原位置，同时提供可编辑的双语对照面板（并额外针对日漫竖排气泡与振假名做了专项优化）。
 
-An out-of-the-box local Web application for image text translation: import single images or entire folders, automatically detect and recognize foreign text (including vertical Japanese manga speech bubbles), translate it into Chinese, render it seamlessly back onto the original image positions, and inspect or edit bilingual results side by side.
+An out-of-the-box local Web application for **multilingual image text translation**: import single images or entire folders, automatically detect and recognize foreign text (**English, Japanese, Korean, French, German, Spanish, Russian, and dozens of other languages**), translate it into Chinese, render it seamlessly back onto the original image positions, and inspect or edit bilingual results side by side (with extra optimizations for vertical Japanese manga bubbles).
 
 ---
 
 <a id="简体中文说明"></a>
 ## 简体中文说明
+
+### 支持的语言
+
+- **源语言（自动识别或手动指定）**：英语、日语（含横排与竖排漫画）、韩语、法语、德语、西班牙语、俄语、葡萄牙语、意大利语等主流外文（接入视觉大模型后可覆盖几乎所有语种）。
+- **目标语言**：简体中文（默认）、繁体中文。
 
 ### 核心功能
 
@@ -18,8 +23,8 @@ An out-of-the-box local Web application for image text translation: import singl
   - 浏览器选择整个文件夹批量上传。
   - **本机路径导入**：直接调用系统文件夹选择框扫描磁盘目录（支持子文件夹），翻译完成后可一键保存到本机指定目录或原目录下的 `translated_zh`。
 - **免费离线 OCR + 免 Key 自动翻译**
-  - 内置 **RapidOCR v3（PP-OCRv6）** 本地离线识别，支持日语（平假名 / 片假名 / 汉字 / 竖排）、英语、韩语等多语种，首次运行自动缓存模型到本地，后续完全离线运行。
-  - 针对日漫/竖排场景做了专项优化：竖排同列拼接、对话气泡从右向左（RTL）合并、列间振假名（注音假名）凸包整体擦除。
+  - 内置 **RapidOCR v3（PP-OCRv6）** 本地离线识别，原生覆盖英语、日语、韩语及数十种拉丁/欧洲语言，首次运行自动缓存模型到本地，后续完全离线运行。
+  - 智能版面重组：横排文档/截图自动合并段落行；竖排图片/日漫支持同列拼接、对话气泡从右向左（RTL）合并与振假名擦除。
   - 内置免费翻译自动降级链路（微软 Edge 翻译 → Google 翻译 → MyMemory），**无需 API Key 开箱即用**。
 - **支持主流在线大模型与本地模型**
   - 在右上角 **「🤖 模型 / API 设置」** 中内置一键模板：**GPT (OpenAI)**、**Claude (Anthropic 原生协议)**、**Gemini (Google)**、**DeepSeek**、**通义千问**、**硅基流动**、**本地 Ollama**。
@@ -59,7 +64,7 @@ python -m venv .venv
 ### 使用流程
 
 1. 打开浏览器访问 `http://127.0.0.1:8765`。
-2. 在顶部工具栏选择 **原文语言**（翻译日漫/日语图片建议选择 **「原文：日语 / 漫画」**）。
+2. 在顶部工具栏选择 **原文语言**（默认「自动识别」，支持英/日/韩/法/德/西/俄等多种外文；翻译日漫建议直接选「日语 / 漫画」）。
 3. 点击 **「选择图片」**、**「选择文件夹」**、**「本地路径导入」**，或直接拖入图片/文件夹。
 4. 点击 **「全部翻译」**（单图导入会自动开始翻译），在中间画布查看中文译图，可随时切换「滑动对比 / 并排对比」。
 5. 如需微调某句译文，在右侧面板直接编辑文字（或勾选「不覆盖」），点击 **「应用修改并重新渲染图片」** 即可即时更新。
@@ -77,6 +82,11 @@ python -m venv .venv
 <a id="english-guide"></a>
 ## English Guide
 
+### Supported Languages
+
+- **Source Languages (Auto-detect or Manual)**: English, Japanese (horizontal & vertical), Korean, French, German, Spanish, Russian, Portuguese, Italian, and dozens of other Latin/European scripts (virtually any language when using Vision LLM mode).
+- **Target Languages**: Simplified Chinese (default), Traditional Chinese.
+
 ### Key Features
 
 - **Flexible Input Options**
@@ -84,8 +94,8 @@ python -m venv .venv
   - Upload an entire folder via browser folder picker.
   - **Local Folder Import**: Use the native OS folder dialog to scan a local directory (recursively) without duplicating files, and save translated outputs straight back to a local folder (`translated_zh`).
 - **Offline Local OCR + Free Out-of-the-Box Translation**
-  - Powered by local **RapidOCR v3 (PP-OCRv6)** on CPU — supports Japanese (Hiragana, Katakana, Kanji, vertical text), English, Korean, and more. Models are cached locally after the first run.
-  - Specialized layout engine for vertical Japanese manga: same-column stitching, right-to-left (RTL) speech-bubble column merging, and convex-hull background erasing to cleanly remove inter-column furigana (ruby text).
+  - Powered by local **RapidOCR v3 (PP-OCRv6)** on CPU — supports English, Japanese, Korean, French, German, Spanish, Russian, and dozens of other languages. Models are cached locally after the first run.
+  - Smart layout grouping: merges adjacent horizontal lines for documents/screenshots/posters, plus specialized vertical column stitching, RTL speech-bubble merging, and furigana erasing for manga.
   - Automatic free translation fallback chain (**Microsoft Edge → Google Translate → MyMemory**) requiring **zero API keys**.
 - **Optional Online & Local LLM Integration**
   - Built-in one-click presets in **Model / API Settings**: **GPT (OpenAI)**, **Claude (native Anthropic Messages API)**, **Gemini (Google)**, **DeepSeek**, **Qwen**, **SiliconFlow**, and **Local Ollama**.
@@ -127,7 +137,7 @@ python app.py --host 127.0.0.1 --port 8765
 ### Usage
 
 1. Open `http://127.0.0.1:8765` in your browser.
-2. Select the **source language** from the top bar (choose **Japanese / Manga** when translating Japanese comics or vertical Japanese text).
+2. Select the **source language** from the top bar (**Auto-detect** by default, supporting English, Japanese, Korean, French, German, Spanish, Russian, etc.; pick **Japanese / Manga** for vertical comics).
 3. Import images via **Select Images**, **Select Folder**, **Local Folder Path**, or drag-and-drop.
 4. Click **Translate All** to process the queue. Switch between **Translated**, **Slider Compare**, and **Side-by-Side** views in the center stage.
 5. Edit any translated line (or toggle *Skip*) in the right panel and click **Apply & Re-render** to update the image immediately without re-running OCR.
