@@ -20,7 +20,7 @@ const LLM_PRESETS = {
   gemini: { base: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-2.5-flash", visionModel: "gemini-2.5-flash" },
   deepseek: { base: "https://api.deepseek.com/v1", model: "deepseek-chat", visionModel: "deepseek-chat" },
   qwen: { base: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-plus", visionModel: "qwen-vl-max" },
-  siliconflow: { base: "https://api.siliconflow.cn/v1", model: "Qwen/Qwen2.5-72B-Instruct", visionModel: "Qwen/Qwen2.5-VL-72B-Instruct" },
+  siliconflow: { base: "https://api.siliconflow.cn/v1", model: "Qwen/Qwen2.5-7B-Instruct", visionModel: "Qwen/Qwen2.5-VL-72B-Instruct" },
   ollama: { base: "http://localhost:11434/v1", model: "qwen2.5:7b", visionModel: "qwen2.5vl:7b" },
 };
 
@@ -700,7 +700,7 @@ function populateSettingsForm() {
     $("quickSourceLang").value = s.source_lang || "auto";
   }
   $("setTargetLang").value = s.target_lang || "zh-CN";
-  $("setEngine").value = s.engine || "auto";
+  $("setEngine").value = s.engine === "bing" ? "auto" : (s.engine || "auto");
   $("setLlmBaseUrl").value = s.llm_base_url || "https://api.openai.com/v1";
   $("setLlmModel").value = s.llm_model || "gpt-4o-mini";
   $("setLlmApiKey").value = "";
@@ -1087,6 +1087,31 @@ function initEvents() {
     openModal("settingsModal");
   });
   $("btnSaveSettings").addEventListener("click", saveSettingsForm);
+  $("btnTestLlm").addEventListener("click", async () => {
+    const btn = $("btnTestLlm");
+    btn.disabled = true;
+    btn.textContent = "测试中...";
+    try {
+      const payload = {
+        llm_base_url: $("setLlmBaseUrl").value.trim(),
+        llm_model: $("setLlmModel").value.trim(),
+        target_lang: $("setTargetLang").value,
+      };
+      const keyVal = $("setLlmApiKey").value.trim();
+      if (keyVal) payload.llm_api_key = keyVal;
+      const res = await apiJson("/api/test-llm", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      showToast(`连接成功（${res.elapsed_ms}ms）：Hello, world! → ${res.sample}`, "success", 4000);
+    } catch (err) {
+      showToast(`连接失败：${err.message}`, "error", 5000);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "🔌 测试连接";
+    }
+  });
   $("setEngine").addEventListener("change", toggleLlmHighlight);
   $("setFontScale").addEventListener("input", (e) => {
     $("fontScaleVal").textContent = `${Number(e.target.value).toFixed(2)}x`;

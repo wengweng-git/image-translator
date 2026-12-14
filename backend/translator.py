@@ -651,8 +651,13 @@ def translate_blocks(
         translated = translate_llm_text(texts, settings)
         used_engine = "llm_text"
     elif engine == "bing":
-        translated = translate_bing_edge(texts, effective_source, settings.target_lang)
-        used_engine = "bing"
+        # Legacy Edge auth endpoint was retired by Microsoft; try Bing first then fall back to Google
+        try:
+            translated = translate_bing_edge(texts, effective_source, settings.target_lang)
+            used_engine = "bing"
+        except Exception:
+            translated = translate_google_free(texts, effective_source, settings.target_lang)
+            used_engine = "google"
     elif engine == "google":
         translated = translate_google_free(texts, effective_source, settings.target_lang)
         used_engine = "google"

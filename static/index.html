@@ -311,10 +311,9 @@
           <div class="field">
             <label for="setEngine">翻译引擎</label>
             <select id="setEngine">
-              <option value="auto">自动优选免费引擎（微软 → Google → MyMemory，免 API Key）</option>
-              <option value="bing">微软 Edge 翻译（免费，国内直连快速）</option>
-              <option value="google">Google 翻译（免费）</option>
-              <option value="mymemory">MyMemory 翻译（免费备用）</option>
+              <option value="auto">自动优选免费引擎（Google 批量接口 + 备用镜像，免 Key，推荐）</option>
+              <option value="google">Google 翻译（免费批量接口，免 Key）</option>
+              <option value="mymemory">MyMemory 翻译（免费备用，有每日额度限制）</option>
               <option value="llm_text">大模型 API 文本翻译（本地 OCR 定位 + 大模型高质量润色）</option>
               <option value="llm_vision">视觉大模型端到端（直接传图给多模态模型识别并翻译）</option>
             </select>
@@ -325,15 +324,18 @@
           <div class="section-head-row">
             <h3>大模型 API 配置（原生支持 GPT / Claude / Gemini 及兼容接口）</h3>
             <div class="preset-chips">
-              <button type="button" class="chip-btn" data-preset="gpt">GPT (OpenAI)</button>
-              <button type="button" class="chip-btn" data-preset="claude">Claude</button>
-              <button type="button" class="chip-btn" data-preset="gemini">Gemini</button>
+              <button type="button" class="chip-btn" data-preset="ollama">本地 Ollama (免费离线)</button>
+              <button type="button" class="chip-btn" data-preset="gemini">Gemini (含免费额度)</button>
+              <button type="button" class="chip-btn" data-preset="siliconflow">硅基流动 (国内免费模型)</button>
               <button type="button" class="chip-btn" data-preset="deepseek">DeepSeek</button>
               <button type="button" class="chip-btn" data-preset="qwen">通义千问</button>
-              <button type="button" class="chip-btn" data-preset="siliconflow">硅基流动</button>
-              <button type="button" class="chip-btn" data-preset="ollama">本地 Ollama</button>
+              <button type="button" class="chip-btn" data-preset="gpt">GPT (OpenAI)</button>
+              <button type="button" class="chip-btn" data-preset="claude">Claude</button>
             </div>
           </div>
+          <p class="llm-tip">
+            免费 / 低成本建议：<strong>本地 Ollama</strong>（永久免费免代理）、<strong>Gemini</strong>（有官方免费层，需代理）、<strong>硅基流动</strong>（国内直连，提供免费开源模型）；<strong>DeepSeek / 通义千问</strong> 国内直连极低价，大批量不限流。
+          </p>
           <div class="form-grid-2">
             <div class="field">
               <label for="setLlmBaseUrl">API Base URL</label>
@@ -346,7 +348,10 @@
           </div>
           <div class="field">
             <label for="setLlmApiKey">API Key <span id="apiKeyStatus" class="hint-inline"></span></label>
-            <input id="setLlmApiKey" type="password" placeholder="留空表示保持已保存的 Key 不变；本地 Ollama 可不填" />
+            <div class="input-with-btn">
+              <input id="setLlmApiKey" type="password" placeholder="留空表示保持已保存的 Key 不变；本地 Ollama 可不填" />
+              <button id="btnTestLlm" type="button" class="btn btn-secondary">🔌 测试连接</button>
+            </div>
           </div>
         </div>
 

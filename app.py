@@ -30,7 +30,7 @@ from backend.config import (
 )
 from backend.ocr_engine import load_pil_image, run_ocr
 from backend.renderer import render_translated_image
-from backend.translator import ocr_and_translate_llm_vision, translate_blocks
+from backend.translator import ocr_and_translate_llm_vision, translate_blocks, translate_llm_text
 
 DATA_DIR = BASE_DIR / "data"
 UPLOAD_DIR = DATA_DIR / "uploads"
@@ -184,6 +184,30 @@ def update_settings_api(patch: Dict[str, Any]) -> Dict[str, Any]:
         _SETTINGS = update_settings(_SETTINGS, patch)
         pub = _SETTINGS.to_public_dict()
     return {"settings": pub, "fonts": discover_fonts()}
+
+
+@app.post("/api/test-llm")
+async def test_llm_api(patch: Dict[str, Any]) -> Dict[str, Any]:
+    """Test LLM API connectivity with current or unsaved form values."""
+    with _STATE_LOCK:
+        from dataclasses import asdict
+        from backend.config import AppSettings
+
+        merged = asdict(_SETTINGS)
+        for k in ("llm_base_url", "llm_model", "target_lang"):
+            if patch.get(k):
+                merged[k] = str(patch[k]).strip()
+        if patch.get("llm_api_key") is not None and str(patch.get("llm_api_key")).strip():
+            merged["llm_api_key"] = str(patch["llm_api_key"]).strip()
+        test_cfg = AppSettings(**merged)
+
+    try:
+        t0 = time.perf_counter()
+        out = await asyncio.to_thread(translate_llm_text, ["Hello, world!"], test_cfg)
+        ms = int((time.perf_counter() - t0) * 1000)
+        return {"ok": True, "sample": out[0] if out else "", "elapsed_ms": ms}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.post("/api/pick-folder")

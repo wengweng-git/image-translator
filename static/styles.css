@@ -1102,6 +1102,13 @@ button, input, select, textarea {
   background: var(--accent-soft);
 }
 
+.llm-tip {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
 .section-head-row {
   display: flex;
   flex-wrap: wrap;

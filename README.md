@@ -25,7 +25,7 @@ An out-of-the-box local Web application for **multilingual image text translatio
 - **免费离线 OCR + 免 Key 自动翻译**
   - 内置 **RapidOCR v3（PP-OCRv6）** 本地离线识别，原生覆盖英语、日语、韩语及数十种拉丁/欧洲语言，首次运行自动缓存模型到本地，后续完全离线运行。
   - 智能版面重组：横排文档/截图自动合并段落行；竖排图片/日漫支持同列拼接、对话气泡从右向左（RTL）合并与振假名擦除。
-  - 内置免费翻译自动降级链路（微软 Edge 翻译 → Google 翻译 → MyMemory），**无需 API Key 开箱即用**。
+  - 内置免费翻译引擎（Google 整页批量 POST 接口 + `clients5.google.com` 备用镜像 + 自动重试退避 + MyMemory 兜底），**无需 API Key 开箱即用**。
 - **支持主流在线大模型与本地模型**
   - 在右上角 **「🤖 模型 / API 设置」** 中内置一键模板：**GPT (OpenAI)**、**Claude (Anthropic 原生协议)**、**Gemini (Google)**、**DeepSeek**、**通义千问**、**硅基流动**、**本地 Ollama**。
   - 支持两种大模型模式：
@@ -70,12 +70,39 @@ python -m venv .venv
 5. 如需微调某句译文，在右侧面板直接编辑文字（或勾选「不覆盖」），点击 **「应用修改并重新渲染图片」** 即可即时更新。
 6. 点击顶部 **「导出结果」** 打包下载 ZIP 或保存到本机文件夹。
 
-### 配置在线大模型 API（可选）
+### 翻译接口费用与网络说明（免费 vs 大模型 API）
 
-1. 点击右上角 **「🤖 模型 / API 设置」**。
-2. 将「翻译引擎」选为 **大模型 API 文本翻译** 或 **视觉大模型端到端**。
-3. 点击快捷模板（GPT / Claude / Gemini / DeepSeek / 通义千问 / 硅基流动 / 本地 Ollama）自动填入 Base URL 与模型名。
-4. 填入对应的 **API Key**（本地 Ollama 可留空），点击 **「保存设置」**。配置保存在本地 `config.json`（已被 `.gitignore` 忽略，不会上传到 Git）。
+#### 1. 内置免 Key 免费通道（零配置直接用）
+| 引擎选项 | 费用 | 是否需要 API Key | 网络 / 代理建议 | 说明 |
+| --- | --- | --- | --- | --- |
+| **自动优选（默认，推荐）** | 免费 | 不需要 | 建议开启系统代理（会自动兼容代理并在断连时尝试直连） | 优先走 Google 整页批量接口（每张图仅 1 次请求，防限流）+ 备用镜像 + 自动重试 |
+| **Google 翻译（免费）** | 免费 | 不需要 | 同上 | 显式使用 Google 免费批量通道 |
+| **MyMemory（免费备用）** | 免费（有每日字数上限） | 不需要 | 通常可直连 | 应急备用；日语翻中文质量不如 Google |
+
+#### 2. 大模型 API（可选升级，在右上角「🤖 模型 / API 设置」配置）
+点击设置中的快捷模板即可自动填充 Base URL 与模型名，支持点击 **「🔌 测试连接」** 立即验证：
+
+| 提供方 | 免费 / 计费情况 | 国内网络 | 支持视觉端到端 | 推荐模型 |
+| --- | --- | --- | --- | --- |
+| **本地 Ollama** | **100% 永久免费、不限量** | 完全离线，无需代理 | 支持（如 `qwen2.5vl:7b`） | `qwen2.5:7b` / `qwen2.5vl:7b` |
+| **Google Gemini** | 官方 AI Studio 提供**免费层额度** | 需挂代理 | 支持 | `gemini-2.5-flash` |
+| **硅基流动 SiliconFlow** | 提供**部分免费开源模型** + 注册赠额 | 国内直连，无需代理 | 支持 | `Qwen/Qwen2.5-7B-Instruct`（免费） |
+| **DeepSeek / 通义千问** | 注册通常有体验额度，付费极低价 | 国内直连，无需代理 | 通义千问支持（`qwen-vl-max`） | `deepseek-chat` / `qwen-plus` |
+| **GPT (OpenAI) / Claude** | 付费 API（无长期免费额度） | 需挂代理或中转 | 支持 | `gpt-4o-mini` / `claude-sonnet-4-5` |
+
+> **如何选择？**
+> - 想零配置免费用：保持默认 **「自动优选免费引擎」** 即可。
+> - 想大批量翻译几十上百张图且不挂代理、永不限流：优先使用 **本地 Ollama**（完全免费）或 **硅基流动 / DeepSeek / 通义千问**（国内直连）。
+> - 想连漫画里的手绘艺术字/拟声词也一起翻译：将翻译引擎切为 **「视觉大模型端到端」**（如 `gemini-2.5-flash`、`qwen-vl-max`、`gpt-4o`、`claude-sonnet-4-5`）。
+
+### 常见问题（FAQ）
+
+- **首次使用需要下载模型吗？**
+  需要且仅需首次运行时自动下载一次约 25MB 的 PP-OCRv6 通用模型（覆盖英/日/法/德/西等 50+ 语种），缓存在 `.venv` 内后即永久本地离线识别；仅首次选择韩语时额外下载一次约 10MB 韩语模型。
+- **批量翻译中途有个别失败怎么办？**
+  顶部按钮会自动变成 **「重试失败 (N)」**，直接点击即可只重跑失败的图片，不会重复翻译已完成的页面。
+- **配置的大模型 API Key 会被上传到 Git 吗？**
+  不会。所有设置保存在本地 `config.json`，已写入 `.gitignore` 自动忽略。
 
 ---
 
@@ -96,7 +123,7 @@ python -m venv .venv
 - **Offline Local OCR + Free Out-of-the-Box Translation**
   - Powered by local **RapidOCR v3 (PP-OCRv6)** on CPU — supports English, Japanese, Korean, French, German, Spanish, Russian, and dozens of other languages. Models are cached locally after the first run.
   - Smart layout grouping: merges adjacent horizontal lines for documents/screenshots/posters, plus specialized vertical column stitching, RTL speech-bubble merging, and furigana erasing for manga.
-  - Automatic free translation fallback chain (**Microsoft Edge → Google Translate → MyMemory**) requiring **zero API keys**.
+  - Built-in free translation pipeline (**Batched Google Translate POST** with `clients5.google.com` backup mirror, exponential backoff retry, and MyMemory fallback) requiring **zero API keys**.
 - **Optional Online & Local LLM Integration**
   - Built-in one-click presets in **Model / API Settings**: **GPT (OpenAI)**, **Claude (native Anthropic Messages API)**, **Gemini (Google)**, **DeepSeek**, **Qwen**, **SiliconFlow**, and **Local Ollama**.
   - Two LLM modes:
@@ -143,12 +170,25 @@ python app.py --host 127.0.0.1 --port 8765
 5. Edit any translated line (or toggle *Skip*) in the right panel and click **Apply & Re-render** to update the image immediately without re-running OCR.
 6. Export results via **Export** (ZIP archive with images + bilingual Markdown + Chinese TXT, or save directly to a local folder).
 
-### Configuring Online LLM APIs (Optional)
+### Translation Engines, Pricing & Proxy Notes
 
-1. Click **Model / API Settings** in the top-right corner.
-2. Choose **LLM Text Translation** or **Vision LLM End-to-End** under *Translation Engine*.
-3. Click a provider preset (**GPT / Claude / Gemini / DeepSeek / Qwen / SiliconFlow / Ollama**) to auto-fill the Base URL and model name.
-4. Enter your **API Key** (not required for local Ollama) and click **Save**. Settings are stored locally in `config.json` (excluded by `.gitignore`).
+#### 1. Built-in Free Engines (Zero Setup, No API Key)
+| Engine | Cost | API Key | Network / Proxy Notes | Details |
+| --- | --- | --- | --- | --- |
+| **Auto (Default, Recommended)** | Free | Not required | Works directly globally; system proxy recommended in mainland China (auto-detects Windows proxy & falls back to direct) | Batches an entire image into **1 POST request** to Google Translate + `clients5.google.com` mirror + automatic retry backoff |
+| **Google Translate (Free)** | Free | Not required | Same as above | Explicit batched Google Translate endpoint |
+| **MyMemory (Backup)** | Free (daily char limit) | Not required | Direct access | Emergency fallback; lower Japanese-to-Chinese quality than Google |
+
+#### 2. Optional LLM APIs (Configure in **Model / API Settings** with **Test Connection**)
+| Provider | Free Tier / Pricing | Vision Mode | Recommended Models |
+| --- | --- | --- | --- |
+| **Local Ollama** | **100% Free, Offline, Unlimited** | Yes (`qwen2.5vl:7b`) | `qwen2.5:7b` / `qwen2.5vl:7b` |
+| **Google Gemini** | Official **free tier** via Google AI Studio | Yes | `gemini-2.5-flash` |
+| **SiliconFlow** | Offers **free open-source models** & starter credits (direct in China) | Yes | `Qwen/Qwen2.5-7B-Instruct` |
+| **DeepSeek / Qwen** | Low-cost pay-as-you-go (direct in China, no rate-limit issues) | Qwen (`qwen-vl-max`) | `deepseek-chat` / `qwen-plus` |
+| **GPT (OpenAI) / Claude** | Paid API (native OpenAI & Anthropic `/v1/messages` supported) | Yes | `gpt-4o-mini` / `claude-sonnet-4-5` |
+
+> Settings and API keys are stored locally in `config.json` (ignored by `.gitignore`). If any page fails mid-batch due to transient network errors, click **Retry Failed (N)** in the top bar to resume without re-translating completed images.
 
 ---
 
