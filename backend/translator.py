@@ -52,6 +52,34 @@ def _make_httpx_client(use_direct: bool = False) -> httpx.Client:
     return httpx.Client(follow_redirects=True)
 
 
+def _has_system_proxy() -> bool:
+    proxies = urllib.request.getproxies()
+    return bool(proxies.get("https") or proxies.get("http") or proxies.get("all"))
+
+
+def _with_retry(fn, retries: int = 3, base_delay: float = 1.2):
+    """Run a network callable with exponential backoff on 429 / 5xx / transient errors."""
+    last_exc: Optional[Exception] = None
+    for attempt in range(retries):
+        try:
+            return fn()
+        except httpx.HTTPStatusError as exc:
+            last_exc = exc
+            code = exc.response.status_code
+            if code in (429, 500, 502, 503, 504) and attempt < retries - 1:
+                time.sleep(base_delay * (2 ** attempt))
+                continue
+            raise
+        except (httpx.TimeoutException, httpx.ConnectError, httpx.RemoteProtocolError, httpx.ProxyError) as exc:
+            last_exc = exc
+            if attempt < retries - 1:
+                time.sleep(base_delay * (2 ** attempt))
+                continue
+            raise
+    if last_exc:
+        raise last_exc
+
+
 def _map_lang_bing(lang: str) -> str:
     mapping = {
         "auto": "",
@@ -202,23 +230,23 @@ def translate_bing_edge(
     return results
 
 
-def _google_translate_single(
+def _google_translate_gtx(
     client: httpx.Client,
     text: str,
     sl: str,
     tl: str,
 ) -> str:
-    resp = client.get(
+    resp = client.post(
         "https://translate.googleapis.com/translate_a/single",
         params={
             "client": "gtx",
             "sl": sl,
             "tl": tl,
             "dt": "t",
-            "q": text,
         },
+        data={"q": text},
         headers={"User-Agent": _USER_AGENT},
-        timeout=12.0,
+        timeout=18.0,
     )
     resp.raise_for_status()
     data = resp.json()
@@ -228,24 +256,102 @@ def _google_translate_single(
     return text
 
 
+def _google_translate_clients5(
+    client: httpx.Client,
+    text: str,
+    sl: str,
+    tl: str,
+) -> str:
+    resp = client.post(
+        "https://clients5.google.com/translate_a/t",
+        params={"client": "dict-chrome-ex", "sl": sl, "tl": tl},
+        data={"q": text},
+        headers={"User-Agent": _USER_AGENT},
+        timeout=18.0,
+    )
+    resp.raise_for_status()
+    data = resp.json()
+    if isinstance(data, list) and data:
+        first = data[0]
+        if isinstance(first, str):
+            return first.strip() or text
+        if isinstance(first, list) and first and isinstance(first[0], str):
+            return first[0].strip() or text
+    return text
+
+
+def _translate_google_chunk(
+    client: httpx.Client,
+    chunk: List[str],
+    sl: str,
+    tl: str,
+) -> List[str]:
+    """Translate a batch of strings in ONE HTTP request via newline-joined POST, with safe fallback."""
+    cleaned = [re.sub(r"\s*\r?\n\s*", " ", t).strip() for t in chunk]
+    joined = "\n".join(cleaned)
+
+    def _call_batch() -> str:
+        try:
+            return _google_translate_gtx(client, joined, sl, tl)
+        except Exception:
+            return _google_translate_clients5(client, joined, sl, tl)
+
+    translated_joined = _with_retry(_call_batch, retries=3, base_delay=1.2)
+    parts = [p.strip() for p in translated_joined.split("\n")]
+    if len(parts) == len(chunk):
+        return [p or orig for p, orig in zip(parts, chunk)]
+
+    # If line count ever drifted, split recursively to preserve exact 1-to-1 alignment
+    if len(chunk) > 1:
+        mid = len(chunk) // 2
+        left = _translate_google_chunk(client, chunk[:mid], sl, tl)
+        right = _translate_google_chunk(client, chunk[mid:], sl, tl)
+        return left + right
+
+    return [translated_joined.strip() or chunk[0]]
+
+
 def translate_google_free(
     texts: List[str],
     source_lang: str = "auto",
     target_lang: str = "zh-CN",
 ) -> List[str]:
-    """Translate strings concurrently using the free Google Translate gtx endpoint."""
+    """Batch-translate strings using Google Translate POST endpoints (1 request per page, with proxy/direct fallback)."""
     if not texts:
         return []
     sl = _map_lang_google(source_lang) or "auto"
     tl = _map_lang_google(target_lang) or "zh-CN"
 
-    with _make_httpx_client() as client:
-        if len(texts) == 1:
-            return [_google_translate_single(client, texts[0], sl, tl)]
-        max_workers = min(4, len(texts))
-        with ThreadPoolExecutor(max_workers=max_workers) as pool:
-            futures = [pool.submit(_google_translate_single, client, txt, sl, tl) for txt in texts]
-            return [f.result() for f in futures]
+    # Pack into chunks of <= 25 items and <= 2400 chars (typically 1 single request per manga page!)
+    chunks: List[List[str]] = []
+    cur: List[str] = []
+    cur_chars = 0
+    for txt in texts:
+        if cur and (len(cur) >= 25 or cur_chars + len(txt) > 2400):
+            chunks.append(cur)
+            cur = []
+            cur_chars = 0
+        cur.append(txt)
+        cur_chars += len(txt)
+    if cur:
+        chunks.append(cur)
+
+    def _run_all(use_direct: bool) -> List[str]:
+        out: List[str] = []
+        with _make_httpx_client(use_direct=use_direct) as client:
+            for idx, ch in enumerate(chunks):
+                if idx > 0:
+                    time.sleep(0.25)
+                out.extend(_translate_google_chunk(client, ch, sl, tl))
+        return out
+
+    try:
+        return _run_all(use_direct=False)
+    except Exception:
+        # If system proxy dropped/failed, automatically retry direct connection
+        if _has_system_proxy():
+            return _run_all(use_direct=True)
+        raise
 
 
 def translate_mymemory_free(
@@ -554,10 +660,10 @@ def translate_blocks(
         translated = translate_mymemory_free(texts, effective_source, settings.target_lang)
         used_engine = "mymemory"
     else:
-        # Auto fallback chain: Bing/Edge -> Google -> MyMemory
+        # Auto fallback chain: Google Batched (with clients5 mirror & retry) -> Bing -> MyMemory
         chain = [
-            ("bing", translate_bing_edge),
             ("google", translate_google_free),
+            ("bing", translate_bing_edge),
             ("mymemory", translate_mymemory_free),
         ]
         for eng_key, fn in chain:
@@ -570,15 +676,16 @@ def translate_blocks(
 
     if translated is None:
         detail = "; ".join(errors) or "未知错误"
-        raise RuntimeError(f"所有免费翻译引擎均不可用（请检查网络或在设置中配置大模型 API）：{detail}")
+        raise RuntimeError(
+            f"免费翻译通道暂时受限或无法连接（可稍后重试失败项、检查代理，或在「模型/API设置」中接入 DeepSeek/通义千问等国内直连模型）：{detail}"
+        )
 
     for idx, zh in zip(active_indices, translated):
         # Safeguard: if any translated string still contains Japanese Hiragana/Katakana,
-        # retry that item explicitly with ja -> target_lang on an alternate free engine
+        # retry that item explicitly with ja -> target_lang
         if _RE_KANA.search(zh) and used_engine in ("bing", "google", "mymemory"):
-            fallback_fn = translate_bing_edge if used_engine != "bing" else translate_google_free
             try:
-                retried = fallback_fn([blocks[idx]["text"]], "ja", settings.target_lang)
+                retried = translate_google_free([blocks[idx]["text"]], "ja", settings.target_lang)
                 if retried and retried[0] and not _RE_KANA.search(retried[0]):
                     zh = retried[0]
             except Exception:

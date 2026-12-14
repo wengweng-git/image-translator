@@ -259,6 +259,11 @@ async function translateBatch(targetIds = null) {
     doneCount += 1;
     updateBatchUI(doneCount, runIds.length);
     renderAll();
+
+    // Gentle pacing between pages to avoid free translation API rate limits on large folders
+    if (!state.batchStopRequested && doneCount < runIds.length) {
+      await new Promise((r) => setTimeout(r, 350));
+    }
   }
 
   state.batchRunning = false;
@@ -340,10 +345,18 @@ function renderAll() {
 function renderTopbarState() {
   const hasItems = state.items.length > 0;
   const doneCount = state.items.filter((it) => it.has_translated).length;
-  const pendingCount = state.items.filter((it) => it.status === "pending" || it.status === "error").length;
+  const pendingCount = state.items.filter((it) => it.status === "pending").length;
+  const errorCount = state.items.filter((it) => it.status === "error").length;
+  const todoCount = pendingCount + errorCount;
 
   $("btnTranslateAll").disabled = !hasItems || state.batchRunning;
-  $("btnTranslateAllLabel").textContent = pendingCount > 0 ? `全部翻译 (${pendingCount})` : "全部重新翻译";
+  if (errorCount > 0 && pendingCount === 0) {
+    $("btnTranslateAllLabel").textContent = `重试失败 (${errorCount})`;
+  } else if (todoCount > 0) {
+    $("btnTranslateAllLabel").textContent = `全部翻译 (${todoCount})`;
+  } else {
+    $("btnTranslateAllLabel").textContent = "全部重新翻译";
+  }
   $("btnExportMenu").disabled = doneCount === 0;
   $("btnClearQueue").disabled = !hasItems || state.batchRunning;
   $("queueCountBadge").textContent = String(state.items.length);
