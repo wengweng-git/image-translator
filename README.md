@@ -165,10 +165,10 @@ python app.py --host 127.0.0.1 --port 8765
 
 1. Open `http://127.0.0.1:8765` in your browser.
 2. Select the **source language** from the top bar (**Auto-detect** by default, supporting English, Japanese, Korean, French, German, Spanish, Russian, etc.; pick **Japanese / Manga** for vertical comics).
-3. Import images via **Select Images**, **Select Folder**, **Local Folder Path**, or drag-and-drop.
+3. Import images via **Select Images**, **Select Folder**, **Multi-Folder Import** (add multiple local directories at once), or drag-and-drop multiple files/folders directly onto the page.
 4. Click **Translate All** to process the queue. Switch between **Translated**, **Slider Compare**, and **Side-by-Side** views in the center stage.
 5. Edit any translated line (or toggle *Skip*) in the right panel and click **Apply & Re-render** to update the image immediately without re-running OCR.
-6. Export results via **Export** (ZIP archive with images + bilingual Markdown + Chinese TXT, or save directly to a local folder).
+6. Export results via **Export**: **Export to New Folder** automatically creates a dedicated output folder inside your chosen directory (preserving subfolders when multiple folders were imported) and opens it; **Download ZIP** also wraps everything inside a single top-level folder along with bilingual Markdown and Chinese TXT summaries.
 
 ### Translation Engines, Pricing & Proxy Notes
 
