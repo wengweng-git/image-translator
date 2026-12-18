@@ -8,6 +8,10 @@ All notable changes to **Image Translator (图译)** are documented in this file
 ## 2026-12-18
 
 ### 新增与优化 / Added & Improved
+- **多页上下文联译 & 全本剧本回填**
+  - 新增 `POST /api/items/{id}/ocr`（仅提取文字）、`POST /api/batch-context-translate`（多页连续对话打包跨页上下文联译 + 自动维护人物译名表 `glossary`）、`POST /api/batch-script`（生成带专业汉化提示词的全本 `[#编号]` 剧本）与 `POST /api/batch-apply-script`（一键回填外部 AI 译文并批量渲染全部图片）。
+  - 顶部新增 **「🎬 跨页联译」** 弹窗，同时支持「大模型全自动跨页联译」与「零 API Key 复制剧本给网页版 ChatGPT/Gemini/Claude/DeepSeek 翻译后一键回填」。
+  - Added two-stage cross-page context translation with rolling character/term glossary, plus whole-script export & one-click backfill so users can also polish multi-page comic scripts in web AI chats without an API key.
 - **多文件夹批量导入 (`762871d`)**
   - 新增 `POST /api/import-folders` 接口与「📂 多文件夹导入」弹窗，支持连续添加多个本机目录或一次粘贴多行路径（每行一个），导入时自动保留各文件夹名称防止同名图片冲突。
   - Added `POST /api/import-folders` and a Multi-Folder Import modal supporting adding multiple local directories or pasting multiple paths (one per line), preserving folder structure to avoid filename collisions.

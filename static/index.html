@@ -62,6 +62,9 @@
       <button id="btnTranslateAll" class="btn btn-primary" disabled>
         <span class="ico">✨</span> <span id="btnTranslateAllLabel">全部翻译</span>
       </button>
+      <button id="btnContextModal" class="btn btn-secondary" disabled title="先提取多张漫画全部对话，再结合前后页上下文一起翻译（语义更自然、人名更统一），也支持导出剧本给外部 AI 润色后一键回填">
+        <span class="ico">🎬</span> 跨页联译
+      </button>
       <button id="btnStopBatch" class="btn btn-danger hidden">
         <span class="ico">⏹</span> 停止
       </button>
@@ -453,6 +456,93 @@
       <div class="modal-footer">
         <button class="btn btn-secondary" data-close="folderModal">取消</button>
         <button id="btnConfirmImportFolder" class="btn btn-primary">扫描并导入全部</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Cross-Page Context Translation & Script Backfill Modal -->
+  <div id="contextModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="contextTitle">
+    <div class="modal-backdrop" data-close="contextModal"></div>
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header">
+        <h2 id="contextTitle">🎬 多页上下文联译 / 全本剧本翻译</h2>
+        <button class="btn btn-icon-sm" data-close="contextModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="ctx-tabs" role="tablist">
+          <button type="button" class="ctx-tab active" data-ctx-tab="auto">🚀 一键跨页上下文联译</button>
+          <button type="button" class="ctx-tab" data-ctx-tab="script">📋 导出剧本 → 外部 AI 翻译 → 一键回填</button>
+        </div>
+
+        <!-- Tab 1: Auto Context Batch -->
+        <div id="ctxTabAuto" class="ctx-pane">
+          <p class="modal-desc">
+            先对队列中全部图片提取对话文字（本地 OCR），再把<strong>多页连续对话打包在一起</strong>结合前后文与人物称呼表统一翻译，最后批量渲染回每张图片，彻底改善逐页机翻语义割裂、人名不统一的问题。
+          </p>
+
+          <div class="ctx-engine-banner">
+            <div>
+              <span>当前引擎：</span><strong id="ctxCurrentEngine">-</strong>
+              <span id="ctxEngineHint" class="ctx-hint-sub"></span>
+            </div>
+            <button id="btnCtxOpenSettings" type="button" class="btn btn-secondary-sm">切换大模型 API</button>
+          </div>
+
+          <div id="ctxAutoProgress" class="ctx-progress hidden">
+            <div class="batch-progress-meta">
+              <span id="ctxProgressLabel">准备中...</span>
+              <span id="ctxProgressPct">0%</span>
+            </div>
+            <div class="progress-track">
+              <div id="ctxProgressBar" class="progress-fill" style="width: 0%"></div>
+            </div>
+          </div>
+
+          <div id="ctxGlossaryBox" class="ctx-glossary hidden">
+            <div class="ctx-glossary-title">✨ 本次自动统一的人物 / 专有名词译名表：</div>
+            <div id="ctxGlossaryChips" class="preset-chips"></div>
+          </div>
+
+          <div class="ctx-action-row">
+            <button id="btnRunContextTranslate" type="button" class="btn btn-primary btn-lg btn-full">
+              🚀 开始全本提取文字 + 跨页上下文联译
+            </button>
+          </div>
+        </div>
+
+        <!-- Tab 2: Manual Script Export & Backfill (Zero API Key, use Web ChatGPT/Gemini/Claude/DeepSeek!) -->
+        <div id="ctxTabScript" class="ctx-pane hidden">
+          <p class="modal-desc">
+            <strong>无需任何 API Key 也能用顶级大模型！</strong> 先一键提取全本漫画对话剧本（自带专业汉化提示词）→ 复制到网页版 ChatGPT / Gemini / Claude / DeepSeek 一起翻译 → 把带 <code>[#编号]</code> 的中文译文粘贴回来一键批量写回全部图片。
+          </p>
+
+          <div class="ctx-step-bar">
+            <button id="btnExtractAllOcr" type="button" class="btn btn-secondary">
+              🔍 1. 提取全部图片文字生成剧本
+            </button>
+            <button id="btnCopyPromptScript" type="button" class="btn btn-primary" disabled>
+              📋 2. 一键复制「汉化提示词 + 全本剧本」
+            </button>
+            <span id="ctxScriptMeta" class="folder-count-hint"></span>
+          </div>
+
+          <div class="field">
+            <label for="txtExportedScript">已提取的全本原文剧本（按页码与 [#编号] 排列）</label>
+            <textarea id="txtExportedScript" class="ctx-textarea" rows="6" readonly placeholder="点击上方「1. 提取全部图片文字生成剧本」后自动生成..."></textarea>
+          </div>
+
+          <div class="field">
+            <label for="txtPastedTranslations">3. 将外部 AI 翻译好的中文结果粘贴到这里（保留 [#编号] 格式或 JSON 均可）</label>
+            <textarea id="txtPastedTranslations" class="ctx-textarea" rows="6" placeholder="例如：&#10;[#1] 真的假的？太可靠了！&#10;[#2] 可以亲你吗……不行吧？"></textarea>
+          </div>
+
+          <button id="btnApplyPastedScript" type="button" class="btn btn-primary btn-lg btn-full">
+            🎨 一键回填译文并批量渲染全部图片
+          </button>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" data-close="contextModal">关闭</button>
       </div>
     </div>
   </div>

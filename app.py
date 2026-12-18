@@ -30,7 +30,12 @@ from backend.config import (
 )
 from backend.ocr_engine import load_pil_image, run_ocr
 from backend.renderer import render_translated_image
-from backend.translator import ocr_and_translate_llm_vision, translate_blocks, translate_llm_text
+from backend.translator import (
+    ocr_and_translate_llm_vision,
+    translate_blocks,
+    translate_context_entries,
+    translate_llm_text,
+)
 
 DATA_DIR = BASE_DIR / "data"
 UPLOAD_DIR = DATA_DIR / "uploads"
@@ -153,6 +158,15 @@ class RerenderRequest(BaseModel):
     render_mode: Optional[str] = None
     font_id: Optional[str] = None
     font_scale: Optional[float] = None
+
+
+class BatchContextRequest(BaseModel):
+    item_ids: Optional[List[str]] = None
+
+
+class BatchApplyScriptRequest(BaseModel):
+    script_text: str
+    item_ids: Optional[List[str]] = None
 
 
 class ExportRequest(BaseModel):
@@ -490,6 +504,333 @@ async def translate_item_api(item_id: str) -> Dict[str, Any]:
             status_code=500,
             content={"detail": str(exc), "item": _item_public_view(_ITEMS[item_id]) if item_id in _ITEMS else None},
         )
+
+
+@app.post("/api/items/{item_id}/ocr")
+async def ocr_item_only_api(item_id: str) -> Dict[str, Any]:
+    """Stage 1 only: run local OCR without translating yet (for multi-page context translation)."""
+    with _STATE_LOCK:
+        item = _ITEMS.get(item_id)
+        if not item:
+            raise HTTPException(status_code=404, detail="图片不存在")
+        settings = _SETTINGS
+        item["status"] = "processing"
+        item["error"] = ""
+        orig_path = item["original_path"]
+
+    def _run() -> Dict[str, Any]:
+        t0 = time.perf_counter()
+        blocks, (w, h), detected_lang = run_ocr(
+            orig_path,
+            merge_lines=settings.merge_lines,
+            skip_chinese=settings.skip_chinese,
+            min_confidence=settings.min_confidence,
+            source_lang=settings.source_lang,
+            ocr_quality=settings.ocr_quality,
+        )
+        return {
+            "blocks": blocks,
+            "width": w,
+            "height": h,
+            "detected_lang": detected_lang,
+            "elapsed_ms": int((time.perf_counter() - t0) * 1000),
+        }
+
+    try:
+        res = await asyncio.to_thread(_run)
+        with _STATE_LOCK:
+            if item_id not in _ITEMS:
+                raise HTTPException(status_code=404, detail="图片已被移除")
+            it = _ITEMS[item_id]
+            it["blocks"] = res["blocks"]
+            it["width"] = res["width"]
+            it["height"] = res["height"]
+            it["detected_lang"] = res["detected_lang"]
+            it["elapsed_ms"] = res["elapsed_ms"]
+            it["status"] = "ocr_done"
+            it["error"] = ""
+            return {"item": _item_public_view(it)}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        with _STATE_LOCK:
+            if item_id in _ITEMS:
+                _ITEMS[item_id]["status"] = "error"
+                _ITEMS[item_id]["error"] = str(exc)
+        return JSONResponse(status_code=500, content={"detail": str(exc)})
+
+
+def _collect_global_entries(items: List[Dict[str, Any]]) -> tuple[List[Dict[str, Any]], Dict[int, tuple[str, int]]]:
+    """Assign deterministic global sequential IDs (gid = 1..N) across ordered pages."""
+    entries: List[Dict[str, Any]] = []
+    gid_map: Dict[int, tuple[str, int]] = {}
+    gid = 1
+    for page_idx, it in enumerate(items, start=1):
+        page_label = f"P{page_idx} ({it['rel_path']})"
+        for b_idx, block in enumerate(it.get("blocks", [])):
+            if block.get("skip") or not str(block.get("text") or "").strip():
+                continue
+            entries.append({
+                "gid": gid,
+                "page": page_label,
+                "item_id": it["id"],
+                "block_idx": b_idx,
+                "text": str(block["text"]).strip(),
+            })
+            gid_map[gid] = (it["id"], b_idx)
+            gid += 1
+    return entries, gid_map
+
+
+def _parse_pasted_script(raw_text: str) -> Dict[int, str]:
+    """Parse pasted translations in [#1] text, 1. text, or JSON format into {gid: zh}."""
+    mapping: Dict[int, str] = {}
+    cleaned = raw_text.strip()
+    if not cleaned:
+        return mapping
+
+    # Try JSON first (e.g. {"translations": [{"gid": 1, "zh": "..."}]})
+    try:
+        from backend.translator import _extract_json_payload
+
+        parsed = _extract_json_payload(cleaned)
+        rows = parsed.get("translations", []) if isinstance(parsed, dict) else parsed
+        if isinstance(rows, list):
+            for row in rows:
+                if isinstance(row, dict) and ("gid" in row or "id" in row):
+                    g = int(row.get("gid", row.get("id")))
+                    zh = str(row.get("zh") or row.get("translated") or row.get("text") or "").strip()
+                    if zh:
+                        mapping[g] = zh
+            if mapping:
+                return mapping
+    except Exception:
+        pass
+
+    # Parse line-based formats: "[#12] 译文", "#12 译文", "[12] 译文", "12. 译文", "12: 译文"
+    line_re = re.compile(r"^\s*(?:\[#?(\d+)\]|#(\d+)|(\d+)[.)：:\t])\s*(.+?)\s*$")
+    for line in cleaned.splitlines():
+        m = line_re.match(line)
+        if m:
+            gid_str = m.group(1) or m.group(2) or m.group(3)
+            zh = m.group(4).strip()
+            if gid_str and zh:
+                mapping[int(gid_str)] = zh
+    return mapping
+
+
+@app.post("/api/batch-script")
+def build_batch_script_api(req: BatchContextRequest) -> Dict[str, Any]:
+    """Build a numbered multi-page dialogue script + ready-to-paste prompt for external AI web chats."""
+    with _STATE_LOCK:
+        target_ids = req.item_ids if req.item_ids else list(_ITEM_ORDER)
+        items = [_ITEMS[iid] for iid in target_ids if iid in _ITEMS]
+        target_lang = _SETTINGS.target_lang
+
+    entries, _ = _collect_global_entries(items)
+    if not entries:
+        raise HTTPException(status_code=400, detail="请先对图片提取文字（OCR），暂无可导出的对话文本")
+
+    target_label = "繁体中文" if target_lang == "zh-TW" else "简体中文"
+    script_lines: List[str] = []
+    last_page = ""
+    for e in entries:
+        if e["page"] != last_page:
+            if script_lines:
+                script_lines.append("")
+            script_lines.append(f"=== {e['page']} ===")
+            last_page = e["page"]
+        script_lines.append(f"[#{e['gid']}] {e['text']}")
+
+    script_body = "\n".join(script_lines)
+    prompt_header = (
+        f"你是一位专业的漫画/图片汉化翻译专家。以下是按页码顺序提取的多张图片连续对话，请结合全篇上下文语境翻译成自然、地道的{target_label}口语：\n"
+        "1. 统一全篇人物姓名、称呼和专有名词；\n"
+        "2. 结合前后页剧情准确表达语气，杜绝生硬机翻腔（例如口语感叹词、拟声词要翻自然）；\n"
+        "3. 严格保留每行开头的 `[#编号]` 标记，一行对应一条译文，不要合并或遗漏编号，不要输出多余解释。\n\n"
+    )
+    return {
+        "total_lines": len(entries),
+        "page_count": len(items),
+        "script_text": script_body,
+        "prompt_with_script": prompt_header + script_body,
+    }
+
+
+@app.post("/api/batch-context-translate")
+async def batch_context_translate_api(req: BatchContextRequest) -> Dict[str, Any]:
+    """Translate ALL pages' extracted dialogues together with cross-page context, then render all images."""
+    with _STATE_LOCK:
+        target_ids = req.item_ids if req.item_ids else list(_ITEM_ORDER)
+        items_snapshot = [dict(_ITEMS[iid]) for iid in target_ids if iid in _ITEMS]
+        settings = _SETTINGS
+
+    if not items_snapshot:
+        raise HTTPException(status_code=400, detail="队列中没有可翻译的图片")
+
+    def _process_all() -> Dict[str, Any]:
+        t0 = time.perf_counter()
+        # Ensure every item has OCR blocks
+        detected_langs: List[str] = []
+        for it in items_snapshot:
+            if not it.get("blocks"):
+                blocks, (w, h), dlang = run_ocr(
+                    it["original_path"],
+                    merge_lines=settings.merge_lines,
+                    skip_chinese=settings.skip_chinese,
+                    min_confidence=settings.min_confidence,
+                    source_lang=settings.source_lang,
+                    ocr_quality=settings.ocr_quality,
+                )
+                it["blocks"] = blocks
+                it["width"] = w
+                it["height"] = h
+                it["detected_lang"] = dlang
+            if it.get("detected_lang"):
+                detected_langs.append(it["detected_lang"])
+
+        # If any page detected Japanese, treat whole comic batch as Japanese!
+        batch_lang = "ja" if "ja" in detected_langs else (detected_langs[0] if detected_langs else "auto")
+
+        entries, gid_map = _collect_global_entries(items_snapshot)
+        gid_to_zh, used_engine, glossary = translate_context_entries(
+            entries=entries,
+            settings=settings,
+            detected_lang=batch_lang,
+        )
+
+        # Write translations back into each item's blocks
+        by_id = {it["id"]: it for it in items_snapshot}
+        for gid, (iid, b_idx) in gid_map.items():
+            if gid in gid_to_zh:
+                by_id[iid]["blocks"][b_idx]["translated"] = gid_to_zh[gid]
+
+        # Render all images
+        for it in items_snapshot:
+            rendered = render_translated_image(
+                image_path=it["original_path"],
+                blocks=it["blocks"],
+                render_mode=settings.render_mode,
+                font_id=settings.font_id,
+                font_scale=settings.font_scale,
+            )
+            out_path = RENDER_DIR / f"{it['id']}_zh.png"
+            rendered.save(str(out_path), format="PNG")
+            it["translated_path"] = str(out_path)
+
+        elapsed_ms = int((time.perf_counter() - t0) * 1000)
+        return {
+            "items_snapshot": items_snapshot,
+            "total_blocks": len(entries),
+            "used_engine": used_engine,
+            "glossary": glossary,
+            "elapsed_ms": elapsed_ms,
+        }
+
+    try:
+        res = await asyncio.to_thread(_process_all)
+        now_ver = int(time.time() * 1000)
+        updated_views: List[Dict[str, Any]] = []
+        with _STATE_LOCK:
+            per_ms = max(1, res["elapsed_ms"] // max(1, len(res["items_snapshot"])))
+            for snap in res["items_snapshot"]:
+                iid = snap["id"]
+                if iid not in _ITEMS:
+                    continue
+                it = _ITEMS[iid]
+                it["blocks"] = snap["blocks"]
+                it["width"] = snap["width"]
+                it["height"] = snap["height"]
+                it["detected_lang"] = snap.get("detected_lang", "")
+                it["translated_path"] = snap["translated_path"]
+                it["used_engine"] = res["used_engine"]
+                it["elapsed_ms"] = per_ms
+                it["render_version"] = now_ver
+                it["status"] = "done"
+                it["error"] = ""
+                updated_views.append(_item_public_view(it))
+
+        return {
+            "items": updated_views,
+            "total_blocks": res["total_blocks"],
+            "used_engine": res["used_engine"],
+            "glossary": res["glossary"],
+            "elapsed_ms": res["elapsed_ms"],
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/api/batch-apply-script")
+async def batch_apply_script_api(req: BatchApplyScriptRequest) -> Dict[str, Any]:
+    """Apply user-pasted translated script ([#1] zh ...) back to all pages and batch-render images."""
+    gid_to_zh = _parse_pasted_script(req.script_text)
+    if not gid_to_zh:
+        raise HTTPException(
+            status_code=400,
+            detail="未能解析出译文，请确保每行保留 [#1] 译文 格式或 JSON 格式",
+        )
+
+    with _STATE_LOCK:
+        target_ids = req.item_ids if req.item_ids else list(_ITEM_ORDER)
+        items_snapshot = [dict(_ITEMS[iid]) for iid in target_ids if iid in _ITEMS]
+        settings = _SETTINGS
+
+    _, gid_map = _collect_global_entries(items_snapshot)
+    if not gid_map:
+        raise HTTPException(status_code=400, detail="请先提取图片文字后再回填译文")
+
+    by_id = {it["id"]: it for it in items_snapshot}
+    applied_blocks = 0
+    touched_ids: set[str] = set()
+    for gid, (iid, b_idx) in gid_map.items():
+        if gid in gid_to_zh:
+            by_id[iid]["blocks"][b_idx]["translated"] = gid_to_zh[gid]
+            applied_blocks += 1
+            touched_ids.add(iid)
+
+    if applied_blocks == 0:
+        raise HTTPException(status_code=400, detail="粘贴的编号与当前队列剧本不匹配，请检查 [#编号]")
+
+    def _render_all() -> None:
+        for it in items_snapshot:
+            if it["id"] not in touched_ids:
+                continue
+            rendered = render_translated_image(
+                image_path=it["original_path"],
+                blocks=it["blocks"],
+                render_mode=settings.render_mode,
+                font_id=settings.font_id,
+                font_scale=settings.font_scale,
+            )
+            out_path = RENDER_DIR / f"{it['id']}_zh.png"
+            rendered.save(str(out_path), format="PNG")
+            it["translated_path"] = str(out_path)
+
+    await asyncio.to_thread(_render_all)
+
+    now_ver = int(time.time() * 1000)
+    updated_views: List[Dict[str, Any]] = []
+    with _STATE_LOCK:
+        for snap in items_snapshot:
+            iid = snap["id"]
+            if iid not in _ITEMS or iid not in touched_ids:
+                continue
+            it = _ITEMS[iid]
+            it["blocks"] = snap["blocks"]
+            it["translated_path"] = snap["translated_path"]
+            it["used_engine"] = "外部剧本回填"
+            it["render_version"] = now_ver
+            it["status"] = "done"
+            it["error"] = ""
+            updated_views.append(_item_public_view(it))
+
+    return {
+        "applied_blocks": applied_blocks,
+        "total_blocks": len(gid_map),
+        "updated_pages": len(updated_views),
+        "items": updated_views,
+    }
 
 
 @app.post("/api/items/{item_id}/rerender")

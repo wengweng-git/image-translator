@@ -13,6 +13,7 @@ const state = {
   batchStopRequested: false,
   dirtyBlocks: false,
   selectedLocalFolders: [],
+  latestPromptWithScript: "",
 };
 
 const LLM_PRESETS = {
@@ -418,6 +419,9 @@ function renderTopbarState() {
   const todoCount = pendingCount + errorCount;
 
   $("btnTranslateAll").disabled = !hasItems || state.batchRunning;
+  if ($("btnContextModal")) {
+    $("btnContextModal").disabled = !hasItems || state.batchRunning;
+  }
   if (errorCount > 0 && pendingCount === 0) {
     $("btnTranslateAllLabel").textContent = `重试失败 (${errorCount})`;
   } else if (todoCount > 0) {
@@ -439,7 +443,8 @@ function renderQueue() {
 
   const statusMap = {
     pending: { label: "待翻译", cls: "status-pending" },
-    processing: { label: "翻译中...", cls: "status-processing" },
+    processing: { label: "处理中...", cls: "status-processing" },
+    ocr_done: { label: "已提文字", cls: "status-ocr_done" },
     done: { label: "已完成", cls: "status-done" },
     error: { label: "失败", cls: "status-error" },
   };
@@ -474,7 +479,7 @@ function renderQueue() {
     const st = statusMap[item.status] || statusMap.pending;
     const pill = document.createElement("span");
     pill.className = `status-pill ${st.cls}`;
-    pill.textContent = item.status === "done" && item.blocks ? `${st.label} · ${item.blocks.length}处` : st.label;
+    pill.textContent = (item.status === "done" || item.status === "ocr_done") && item.blocks ? `${st.label} · ${item.blocks.length}处` : st.label;
 
     info.appendChild(nameEl);
     if (item.rel_path && item.rel_path !== item.name) {
@@ -968,6 +973,174 @@ async function collectDroppedFiles(dataTransfer) {
   return results;
 }
 
+/* ===== Cross-Page Context Translation & Script Backfill ===== */
+function updateContextEngineBanner() {
+  const s = state.settings || {};
+  const eng = s.engine || "auto";
+  const map = {
+    auto: "自动优选免费引擎 (Google 跨页批量)",
+    google: "Google 翻译 (免费跨页批量)",
+    mymemory: "MyMemory (免费备用)",
+    llm_text: `大模型文本联译 (${s.llm_model || "LLM"})`,
+    llm_vision: `大模型联译 (${s.llm_model || "LLM"})`,
+  };
+  $("ctxCurrentEngine").textContent = map[eng] || eng;
+  const isLlm = eng === "llm_text" || eng === "llm_vision";
+  $("ctxEngineHint").textContent = isLlm
+    ? "已启用大模型：将自动携带全篇剧情上下文与人物译名表进行地道口语润色。"
+    : "提示：配置大模型 API（如 Gemini 免费层 / 硅基流动 / DeepSeek / 本地 Ollama）可大幅提升漫画口语语义；无 Key 也可切到右侧标签「导出剧本」复制给网页版 AI 翻译后一键回填。";
+}
+
+function setContextProgress(show, label = "", pct = 0) {
+  const wrap = $("ctxAutoProgress");
+  wrap.classList.toggle("hidden", !show);
+  if (show) {
+    $("ctxProgressLabel").textContent = label;
+    $("ctxProgressPct").textContent = `${pct}%`;
+    $("ctxProgressBar").style.width = `${pct}%`;
+  }
+}
+
+async function ensureAllItemsOcr(onStep) {
+  const todo = state.items.filter((it) => !it.blocks || !it.blocks.length);
+  const total = state.items.length;
+  let done = total - todo.length;
+  for (const item of todo) {
+    if (onStep) onStep(done + 1, total, item.name);
+    item.status = "processing";
+    renderQueue();
+    const res = await apiJson(`/api/items/${item.id}/ocr`, { method: "POST" });
+    upsertItem(res.item);
+    done += 1;
+    renderQueue();
+  }
+  renderAll();
+}
+
+async function runCrossPageContextTranslate() {
+  if (!state.items.length || state.batchRunning) return;
+  const btn = $("btnRunContextTranslate");
+  btn.disabled = true;
+  state.batchRunning = true;
+  $("ctxGlossaryBox").classList.add("hidden");
+  renderTopbarState();
+
+  try {
+    // Stage 1: OCR all pages
+    await ensureAllItemsOcr((idx, total, name) => {
+      const pct = Math.round((idx / total) * 55);
+      setContextProgress(true, `阶段 1/3：提取文字 (${idx}/${total}) - ${name}`, pct);
+    });
+
+    // Stage 2 & 3: Cross-page context translation + batch rendering
+    setContextProgress(true, `阶段 2/3：正在将 ${state.items.length} 页对话合并进行跨页上下文翻译并渲染...`, 72);
+    const res = await apiJson("/api/batch-context-translate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ item_ids: state.items.map((it) => it.id) }),
+    });
+
+    for (const updated of res.items || []) {
+      upsertItem(updated);
+    }
+    setContextProgress(true, `阶段 3/3：完成！共联译 ${res.total_blocks} 条对话（${(res.elapsed_ms / 1000).toFixed(1)}s）`, 100);
+    renderAll();
+
+    // Display unified character/term glossary if returned by LLM
+    const gloss = res.glossary || {};
+    const entries = Object.entries(gloss);
+    if (entries.length) {
+      const chips = $("ctxGlossaryChips");
+      chips.innerHTML = "";
+      for (const [orig, zh] of entries.slice(0, 24)) {
+        const span = document.createElement("span");
+        span.className = "pill";
+        span.textContent = `${orig} → ${zh}`;
+        chips.appendChild(span);
+      }
+      $("ctxGlossaryBox").classList.remove("hidden");
+    }
+
+    showToast(`跨页联译完成：共 ${res.items.length} 张图 / ${res.total_blocks} 条对话（${res.used_engine}）`, "success", 4500);
+  } catch (err) {
+    setContextProgress(false);
+    showToast(`跨页联译失败：${err.message}`, "error", 5500);
+  } finally {
+    state.batchRunning = false;
+    btn.disabled = false;
+    renderTopbarState();
+  }
+}
+
+async function extractAllAndBuildScript() {
+  if (!state.items.length || state.batchRunning) return;
+  const btn = $("btnExtractAllOcr");
+  btn.disabled = true;
+  state.batchRunning = true;
+  renderTopbarState();
+
+  try {
+    await ensureAllItemsOcr((idx, total, name) => {
+      btn.textContent = `🔍 提取中 (${idx}/${total})...`;
+      $("ctxScriptMeta").textContent = `正在识别 ${name}`;
+    });
+
+    btn.textContent = "📝 正在生成全本剧本...";
+    const res = await apiJson("/api/batch-script", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ item_ids: state.items.map((it) => it.id) }),
+    });
+
+    $("txtExportedScript").value = res.script_text || "";
+    state.latestPromptWithScript = res.prompt_with_script || "";
+    $("btnCopyPromptScript").disabled = !state.latestPromptWithScript;
+    $("ctxScriptMeta").textContent = `已提取 ${res.page_count} 页，共 ${res.total_lines} 条对话`;
+    showToast(`全本剧本已生成（共 ${res.total_lines} 条），可一键复制发给外部 AI`, "success", 3200);
+  } catch (err) {
+    showToast(`提取剧本失败：${err.message}`, "error", 4500);
+  } finally {
+    state.batchRunning = false;
+    btn.disabled = false;
+    btn.textContent = "🔍 1. 提取全部图片文字生成剧本";
+    renderTopbarState();
+  }
+}
+
+async function applyPastedScript() {
+  const raw = $("txtPastedTranslations").value.trim();
+  if (!raw) {
+    showToast("请先将外部 AI 翻译好的中文结果粘贴到文本框中", "error");
+    return;
+  }
+
+  const btn = $("btnApplyPastedScript");
+  btn.disabled = true;
+  btn.textContent = "🎨 正在回填译文并批量渲染全部图片...";
+
+  try {
+    const res = await apiJson("/api/batch-apply-script", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        script_text: raw,
+        item_ids: state.items.map((it) => it.id),
+      }),
+    });
+    for (const updated of res.items || []) {
+      upsertItem(updated);
+    }
+    renderAll();
+    closeModal("contextModal");
+    showToast(`回填成功！已更新 ${res.applied_blocks}/${res.total_blocks} 条译文并渲染 ${res.updated_pages} 张图片`, "success", 4800);
+  } catch (err) {
+    showToast(`回填失败：${err.message}`, "error", 5000);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "🎨 一键回填译文并批量渲染全部图片";
+  }
+}
+
 /* ===== Modal Helpers ===== */
 function openModal(id) {
   $(id).classList.remove("hidden");
@@ -1059,6 +1232,32 @@ function initEvents() {
 
   // Batch & single translate
   $("btnTranslateAll").addEventListener("click", () => translateBatch());
+  $("btnContextModal").addEventListener("click", () => {
+    updateContextEngineBanner();
+    setContextProgress(false);
+    openModal("contextModal");
+  });
+  document.querySelectorAll(".ctx-tab").forEach((tab) => {
+    tab.addEventListener("click", () => {
+      const target = tab.dataset.ctxTab;
+      document.querySelectorAll(".ctx-tab").forEach((t) => t.classList.toggle("active", t === tab));
+      $("ctxTabAuto").classList.toggle("hidden", target !== "auto");
+      $("ctxTabScript").classList.toggle("hidden", target !== "script");
+    });
+  });
+  $("btnCtxOpenSettings").addEventListener("click", () => {
+    closeModal("contextModal");
+    populateSettingsForm();
+    openModal("settingsModal");
+  });
+  $("btnRunContextTranslate").addEventListener("click", runCrossPageContextTranslate);
+  $("btnExtractAllOcr").addEventListener("click", extractAllAndBuildScript);
+  $("btnCopyPromptScript").addEventListener("click", () => {
+    if (state.latestPromptWithScript) {
+      copyText(state.latestPromptWithScript, "汉化提示词 + 全本剧本");
+    }
+  });
+  $("btnApplyPastedScript").addEventListener("click", applyPastedScript);
   $("btnStopBatch").addEventListener("click", () => {
     state.batchStopRequested = true;
     showToast("将在当前图片完成后停止...", "info");
@@ -1228,6 +1427,7 @@ function initEvents() {
     if (e.key === "Escape") {
       closeModal("settingsModal");
       closeModal("folderModal");
+      closeModal("contextModal");
     }
   });
 

@@ -31,6 +31,9 @@ An out-of-the-box local Web application for **multilingual image text translatio
   - 支持两种大模型模式：
     - **大模型 API 文本翻译**：本地 OCR 精准定位 + 大模型上下文高质量润色（省 Token、定位稳）。
     - **视觉大模型端到端**：直接传图给多模态模型识别并翻译（适合含手绘拟声词/艺术字的复杂画面）。
+- **🎬 多页上下文联译 & 全本剧本回填（告别机翻腔）**
+  - **一键跨页联译**：先对全部图片统一提取 OCR 文字，再把多张漫画的连续对话按页码打包在一起跨页联译，大模型模式自动维护跨批**人物译名表（Glossary）与前后文语境**，大幅提升漫画口语自然度与人名一致性。
+  - **全本剧本导出 & 外部 AI 一键回填（零 API Key 也能用顶级大模型）**：支持先一键提取全本带 `[#编号]` 的原文剧本（自带专业汉化提示词）→ 直接复制到网页版 ChatGPT / Gemini / Claude / DeepSeek 整本翻译 → 粘贴回来一键写回并批量渲染全部图片。
 - **原位置中文渲染与双语校对**
   - 3 种渲染风格：**智能融合背景**（纯色/气泡无痕填充 + 复杂照片 OpenCV 修复）、**纯色遮罩覆盖**、**半透明气泡标签**。
   - 自动发现并调用本机中文字体（微软雅黑、思源黑体、黑体、宋体、楷体等），支持横排/竖排自适应字号排版。
@@ -66,7 +69,7 @@ python -m venv .venv
 1. 打开浏览器访问 `http://127.0.0.1:18765`。
 2. 在顶部工具栏选择 **原文语言**（默认「自动识别」，支持英/日/韩/法/德/西/俄等多种外文；翻译日漫建议直接选「日语 / 漫画」）。
 3. 点击 **「选择图片」**、**「选择文件夹」**、**「多文件夹导入」**，或直接一次性拖入多张图片 / 多个文件夹。
-4. 点击 **「全部翻译」**（单图导入会自动开始翻译），在中间画布查看中文译图，可随时切换「滑动对比 / 并排对比」。
+4. 点击 **「全部翻译」**（逐页翻译）或 **「🎬 跨页联译」**（推荐漫画使用：先提取全本对话文字再结合前后页语境一起翻译；没有 API Key 也可以在该弹窗内一键复制全本剧本给网页 AI 翻译后再粘贴回填）。
 5. 如需微调某句译文，在右侧面板直接编辑文字（或勾选「不覆盖」），点击 **「应用修改并重新渲染图片」** 即可即时更新。
 6. 点击顶部 **「导出结果」**：选择「导出到新文件夹」会在你选中的目录下自动新建独立文件夹存放所有译图与对照文本（并自动打开该文件夹）；选择「打包下载 ZIP」也会内置独立顶层文件夹，解压不散乱。
 
@@ -129,6 +132,9 @@ python -m venv .venv
   - Two LLM modes:
     - **LLM Text Translation**: Uses local OCR bounding boxes + LLM for natural, context-aware Chinese translation.
     - **Vision LLM End-to-End**: Sends the image directly to a multimodal model to detect and translate stylized text or hand-drawn SFX.
+- **🎬 Cross-Page Context Translation & Whole-Script Backfill**
+  - **One-Click Cross-Page Translation**: Runs local OCR across all queued pages first, then translates consecutive multi-page dialogues together with a rolling **character/term glossary** and preceding-line context so character names and spoken tone stay natural and consistent across the entire comic.
+  - **Script Export & External AI Backfill (No API Key Needed)**: Extract the entire multi-page dialogue script with `[#ID]` markers and a ready-to-paste localization prompt → translate it in web ChatGPT / Gemini / Claude / DeepSeek → paste the translated lines back and batch-render all pages in one click.
 - **In-Place Chinese Rendering & Interactive Editing**
   - Three rendering styles: **Smart Blend** (seamless color fill for uniform bubbles/UI + OpenCV Telea inpainting for textured photos), **Solid Mask**, and **Translucent Pill Overlay**.
   - Automatic system CJK font discovery and binary-search font sizing for both horizontal and vertical boxes.
@@ -166,7 +172,7 @@ python app.py --host 127.0.0.1 --port 18765
 1. Open `http://127.0.0.1:18765` in your browser.
 2. Select the **source language** from the top bar (**Auto-detect** by default, supporting English, Japanese, Korean, French, German, Spanish, Russian, etc.; pick **Japanese / Manga** for vertical comics).
 3. Import images via **Select Images**, **Select Folder**, **Multi-Folder Import** (add multiple local directories at once), or drag-and-drop multiple files/folders directly onto the page.
-4. Click **Translate All** to process the queue. Switch between **Translated**, **Slider Compare**, and **Side-by-Side** views in the center stage.
+4. Click **Translate All** (page-by-page) or **Cross-Page Translate** (recommended for comics: extracts all pages' text first and translates them together with cross-page context, or lets you export the full script for web AI chats and backfill in one click).
 5. Edit any translated line (or toggle *Skip*) in the right panel and click **Apply & Re-render** to update the image immediately without re-running OCR.
 6. Export results via **Export**: **Export to New Folder** automatically creates a dedicated output folder inside your chosen directory (preserving subfolders when multiple folders were imported) and opens it; **Download ZIP** also wraps everything inside a single top-level folder along with bilingual Markdown and Chinese TXT summaries.
 

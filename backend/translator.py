@@ -698,3 +698,112 @@ def translate_blocks(
         blocks[idx]["translated"] = zh
 
     return blocks, ENGINE_DISPLAY_NAMES.get(used_engine, used_engine)
+
+
+def translate_context_entries(
+    entries: List[Dict[str, Any]],
+    settings: AppSettings,
+    detected_lang: str = "auto",
+) -> Tuple[Dict[int, str], str, Dict[str, str]]:
+    """
+    Translate dialogue entries across MULTIPLE pages together with cross-page context & rolling glossary.
+    Each entry is {"gid": int, "page": str, "text": str}.
+    Returns (gid -> zh_translation, used_engine_label, glossary_dict).
+    """
+    if not entries:
+        return {}, ENGINE_DISPLAY_NAMES.get(settings.engine, "无需翻译"), {}
+
+    effective_source = settings.source_lang if settings.source_lang != "auto" else (detected_lang or "auto")
+    engine = settings.engine
+    target_label = "繁体中文" if settings.target_lang == "zh-TW" else "简体中文"
+    glossary: Dict[str, str] = {}
+
+    if engine in ("llm_text", "llm_vision"):
+        # Chunk across pages with rolling context (recent translated lines + accumulated character/term glossary)
+        chunks: List[List[Dict[str, Any]]] = []
+        cur: List[Dict[str, Any]] = []
+        cur_chars = 0
+        for item in entries:
+            tlen = len(item["text"])
+            if cur and (len(cur) >= 65 or cur_chars + tlen > 3000):
+                chunks.append(cur)
+                cur = []
+                cur_chars = 0
+            cur.append(item)
+            cur_chars += tlen
+        if cur:
+            chunks.append(cur)
+
+        gid_to_zh: Dict[int, str] = {}
+        recent_context: List[Dict[str, str]] = []
+
+        system_prompt = (
+            f"你是一位经验丰富的漫画/图片本地化汉化专家。下面会提供按页码顺序排列的多张图片连续对话与文字，请结合前后页完整剧情语境，将其翻译为自然、地道、口语化的{target_label}。\n"
+            "核心要求：\n"
+            "1. 【上下文连贯】结合前后对话推断说话人、主语与情绪语气，杜绝生硬机翻腔（例如日语「マジで？」译为「真的假的？」、「むぐ…」译为「唔咕…」而非字面直译）。\n"
+            "2. 【人名与术语统一】全篇所有页面的人名、称呼和专有名词必须前后完全一致，并把识别到的重要人名/术语对照填入 glossary。\n"
+            "3. 【适合气泡排版】中文表达精炼自然，保留感叹号、省略号等情绪标点。\n"
+            "4. 【严格格式】只返回严格 JSON 对象，不要输出任何解释，格式为：\n"
+            "{\"glossary\": {\"原文名\": \"中文译名\"}, \"translations\": [{\"gid\": 1, \"zh\": \"中文译文\"}]}"
+        )
+
+        for chunk in chunks:
+            user_payload: Dict[str, Any] = {
+                "dialogues": [{"gid": e["gid"], "page": e["page"], "text": e["text"]} for e in chunk],
+            }
+            if glossary:
+                user_payload["glossary_so_far"] = glossary
+            if recent_context:
+                user_payload["previous_context"] = recent_context[-8:]
+
+            content = _call_chat_llm(
+                settings=settings,
+                system_prompt=system_prompt,
+                user_text=json.dumps(user_payload, ensure_ascii=False),
+                timeout=120.0,
+            )
+            parsed = _extract_json_payload(content)
+
+            if isinstance(parsed, dict) and isinstance(parsed.get("glossary"), dict):
+                for k, v in parsed["glossary"].items():
+                    if k and v:
+                        glossary[str(k).strip()] = str(v).strip()
+
+            tr_list = parsed.get("translations", []) if isinstance(parsed, dict) else parsed
+            chunk_map: Dict[int, str] = {}
+            if isinstance(tr_list, list):
+                for row in tr_list:
+                    if isinstance(row, dict) and "gid" in row:
+                        zh = str(row.get("zh") or row.get("translated") or row.get("text") or "").strip()
+                        if zh:
+                            chunk_map[int(row["gid"])] = zh
+
+            for e in chunk:
+                zh = chunk_map.get(e["gid"], e["text"])
+                gid_to_zh[e["gid"]] = zh
+                recent_context.append({"orig": e["text"], "zh": zh})
+
+        return gid_to_zh, "大模型跨页上下文联译", glossary
+
+    # Free engines: batch ALL pages' texts together in large multi-page chunks (fewer requests & unified language)
+    texts = [e["text"] for e in entries]
+    if engine == "mymemory":
+        translated = translate_mymemory_free(texts, effective_source, settings.target_lang)
+        used = "MyMemory (免费联译)"
+    else:
+        translated = translate_google_free(texts, effective_source, settings.target_lang)
+        used = "Google 跨页批量翻译 (免费)"
+
+    gid_to_zh = {}
+    for e, zh in zip(entries, translated):
+        if _RE_KANA.search(zh):
+            try:
+                retried = translate_google_free([e["text"]], "ja", settings.target_lang)
+                if retried and retried[0] and not _RE_KANA.search(retried[0]):
+                    zh = retried[0]
+            except Exception:
+                pass
+        gid_to_zh[e["gid"]] = zh
+
+    return gid_to_zh, used, glossary
+
