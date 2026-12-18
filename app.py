@@ -143,6 +143,11 @@ class ImportFolderRequest(BaseModel):
     recursive: bool = True
 
 
+class ImportFoldersRequest(BaseModel):
+    folder_paths: List[str]
+    recursive: bool = True
+
+
 class RerenderRequest(BaseModel):
     blocks: List[Dict[str, Any]]
     render_mode: Optional[str] = None
@@ -158,6 +163,7 @@ class ExportRequest(BaseModel):
 class SaveToFolderRequest(BaseModel):
     output_folder: str = ""
     item_ids: Optional[List[str]] = None
+    open_folder: bool = True
 
 
 # ---- API Routes ----
@@ -231,6 +237,61 @@ async def pick_folder_api() -> Dict[str, Any]:
     return {"folder_path": folder}
 
 
+def _scan_local_folders(folder_paths: List[str], recursive: bool = True) -> tuple[List[Dict[str, Any]], List[str], List[str]]:
+    """Scan one or more local folders and register all supported image files, preserving folder names."""
+    valid_folders: List[Path] = []
+    missing_folders: List[str] = []
+    seen_resolved: set[str] = set()
+
+    for raw in folder_paths:
+        cleaned = str(raw).strip().strip('"').strip("'")
+        if not cleaned:
+            continue
+        folder = Path(cleaned)
+        if not folder.exists() or not folder.is_dir():
+            missing_folders.append(cleaned)
+            continue
+        key = str(folder.resolve()).lower()
+        if key in seen_resolved:
+            continue
+        seen_resolved.add(key)
+        valid_folders.append(folder)
+
+    added: List[Dict[str, Any]] = []
+    used_folder_names: Dict[str, int] = {}
+    for folder in valid_folders:
+        base_name = folder.name or "folder"
+        count = used_folder_names.get(base_name.lower(), 0) + 1
+        used_folder_names[base_name.lower()] = count
+        folder_prefix = base_name if count == 1 else f"{base_name}_{count}"
+
+        iterator = folder.rglob("*") if recursive else folder.glob("*")
+        files = sorted(
+            [
+                p
+                for p in iterator
+                if p.is_file()
+                and p.suffix.lower() in SUPPORTED_IMAGE_EXTENSIONS
+                and "translated_zh" not in p.parts
+                and not any(part.endswith("_中文译图") or part.startswith("图译结果_") for part in p.parts)
+            ],
+            key=lambda p: str(p).lower(),
+        )
+        for fpath in files:
+            rel_inner = str(fpath.relative_to(folder)).replace("\\", "/")
+            rel = f"{folder_prefix}/{rel_inner}"
+            item = _register_image_file(
+                file_path=fpath,
+                display_name=fpath.name,
+                rel_path=rel,
+                source_folder=str(folder),
+                managed_upload=False,
+            )
+            added.append(_item_public_view(item))
+
+    return added, [str(f) for f in valid_folders], missing_folders
+
+
 @app.post("/api/import-folder")
 async def import_folder_api(req: ImportFolderRequest) -> Dict[str, Any]:
     raw_path = req.folder_path.strip().strip('"').strip("'")
@@ -241,35 +302,32 @@ async def import_folder_api(req: ImportFolderRequest) -> Dict[str, Any]:
     if not folder.exists() or not folder.is_dir():
         raise HTTPException(status_code=404, detail=f"找不到文件夹：{raw_path}")
 
-    def _scan() -> List[Dict[str, Any]]:
-        iterator = folder.rglob("*") if req.recursive else folder.glob("*")
-        files = sorted(
-            [
-                p
-                for p in iterator
-                if p.is_file()
-                and p.suffix.lower() in SUPPORTED_IMAGE_EXTENSIONS
-                and "translated_zh" not in p.parts
-            ],
-            key=lambda p: str(p).lower(),
-        )
-        added = []
-        for fpath in files:
-            rel = str(fpath.relative_to(folder)).replace("\\", "/")
-            item = _register_image_file(
-                file_path=fpath,
-                display_name=fpath.name,
-                rel_path=rel,
-                source_folder=str(folder),
-                managed_upload=False,
-            )
-            added.append(_item_public_view(item))
-        return added
-
-    added_items = await asyncio.to_thread(_scan)
+    added_items, imported_folders, _ = await asyncio.to_thread(_scan_local_folders, [raw_path], req.recursive)
     return {
         "imported": len(added_items),
-        "folder": str(folder),
+        "folder": imported_folders[0] if imported_folders else str(folder),
+        "folders": imported_folders,
+        "items": added_items,
+    }
+
+
+@app.post("/api/import-folders")
+async def import_folders_api(req: ImportFoldersRequest) -> Dict[str, Any]:
+    cleaned_paths = [p.strip().strip('"').strip("'") for p in req.folder_paths if p and p.strip()]
+    if not cleaned_paths:
+        raise HTTPException(status_code=400, detail="请至少添加一个有效的文件夹路径")
+
+    added_items, imported_folders, missing_folders = await asyncio.to_thread(
+        _scan_local_folders, cleaned_paths, req.recursive
+    )
+    if not imported_folders:
+        raise HTTPException(status_code=404, detail=f"找不到指定文件夹：{', '.join(missing_folders)}")
+
+    return {
+        "imported": len(added_items),
+        "folder_count": len(imported_folders),
+        "folders": imported_folders,
+        "missing": missing_folders,
         "items": added_items,
     }
 
@@ -492,10 +550,42 @@ def _build_text_summaries(items: List[Dict[str, Any]]) -> tuple[str, str]:
     return "\n".join(md_lines), "\n".join(zh_lines)
 
 
-def _unique_arcname(rel_path: str, seen: set[str]) -> str:
-    p = Path(rel_path)
+def _safe_folder_name(name: str) -> str:
+    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", name).strip().strip(".")
+    return cleaned or "translated"
+
+
+def _resolve_export_layout(done_items: List[Dict[str, Any]]) -> tuple[str, bool]:
+    """
+    Determine a clean dedicated export folder name and whether to strip a single redundant top-level folder prefix.
+    - Single source folder (e.g. all items under 'Vol01/...'): export folder = 'Vol01_中文译图', strip 'Vol01/' prefix.
+    - Multiple source folders (e.g. 'Vol01/...' and 'Vol02/...'): export folder = '图译结果_YYYYMMDD_HHMMSS', keep subfolders.
+    - Loose images: export folder = '图译结果_YYYYMMDD_HHMMSS', keep filenames.
+    """
+    timestamp = time.strftime("%Y%m%d_%H%M%S")
+    top_dirs: set[str] = set()
+    all_have_dir = True
+    for it in done_items:
+        rel = str(it.get("rel_path", "")).replace("\\", "/").strip("/")
+        if "/" in rel:
+            top_dirs.add(rel.split("/", 1)[0])
+        else:
+            all_have_dir = False
+
+    if all_have_dir and len(top_dirs) == 1:
+        single_name = _safe_folder_name(next(iter(top_dirs)))
+        return f"{single_name}_中文译图", True
+
+    return f"图译结果_{timestamp}", False
+
+
+def _unique_arcname(rel_path: str, seen: set[str], strip_top_dir: bool = False) -> str:
+    rel = str(rel_path).replace("\\", "/").strip("/")
+    if strip_top_dir and "/" in rel:
+        rel = rel.split("/", 1)[1]
+    p = Path(rel)
     stem = p.stem
-    parent = str(p.parent) if str(p.parent) != "." else ""
+    parent = str(p.parent).replace("\\", "/") if str(p.parent) != "." else ""
     base = f"{parent}/{stem}_zh.png" if parent else f"{stem}_zh.png"
     candidate = base
     counter = 2
@@ -521,16 +611,17 @@ def export_zip_api(req: ExportRequest) -> StreamingResponse:
     if not done_items:
         raise HTTPException(status_code=400, detail="暂无已翻译完成的图片可供导出")
 
+    root_folder, strip_top = _resolve_export_layout(done_items)
     buf = io.BytesIO()
     seen_names: set[str] = set()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for it in done_items:
-            arcname = _unique_arcname(it["rel_path"], seen_names)
-            zf.write(it["translated_path"], arcname=arcname)
+            arcname = _unique_arcname(it["rel_path"], seen_names, strip_top_dir=strip_top)
+            zf.write(it["translated_path"], arcname=f"{root_folder}/{arcname}")
         if req.include_text:
             md_text, zh_text = _build_text_summaries(done_items)
-            zf.writestr("translations_bilingual.md", md_text.encode("utf-8"))
-            zf.writestr("translations_zh.txt", zh_text.encode("utf-8"))
+            zf.writestr(f"{root_folder}/translations_bilingual.md", md_text.encode("utf-8"))
+            zf.writestr(f"{root_folder}/translations_zh.txt", zh_text.encode("utf-8"))
 
     buf.seek(0)
     filename = f"translated_images_{time.strftime('%Y%m%d_%H%M%S')}.zip"
@@ -556,23 +647,26 @@ async def save_to_folder_api(req: SaveToFolderRequest) -> Dict[str, Any]:
     if not done_items:
         raise HTTPException(status_code=400, detail="暂无已翻译完成的图片可供保存")
 
+    folder_name, strip_top = _resolve_export_layout(done_items)
     out_dir_str = req.output_folder.strip().strip('"').strip("'")
     if not out_dir_str:
-        # Default to <first source_folder>/translated_zh or project exports folder
+        # Default parent directory: parent of first source folder or project exports directory
         first_folder = next((it.get("source_folder") for it in done_items if it.get("source_folder")), "")
-        if first_folder:
-            out_dir = Path(first_folder) / "translated_zh"
-        else:
-            out_dir = BASE_DIR / "exports" / time.strftime("batch_%Y%m%d_%H%M%S")
+        parent_dir = Path(first_folder).parent if first_folder else (BASE_DIR / "exports")
     else:
-        out_dir = Path(out_dir_str)
+        parent_dir = Path(out_dir_str)
+
+    # Always create a dedicated subfolder inside the chosen directory (avoid overwriting existing folders)
+    out_dir = parent_dir / folder_name
+    if out_dir.exists():
+        out_dir = parent_dir / f"{folder_name}_{time.strftime('%Y%m%d_%H%M%S')}"
 
     def _write_files() -> int:
         out_dir.mkdir(parents=True, exist_ok=True)
         seen: set[str] = set()
         count = 0
         for it in done_items:
-            arc = _unique_arcname(it["rel_path"], seen)
+            arc = _unique_arcname(it["rel_path"], seen, strip_top_dir=strip_top)
             target = out_dir / arc
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(it["translated_path"], target)
@@ -580,10 +674,19 @@ async def save_to_folder_api(req: SaveToFolderRequest) -> Dict[str, Any]:
         md_text, zh_text = _build_text_summaries(done_items)
         (out_dir / "translations_bilingual.md").write_text(md_text, encoding="utf-8")
         (out_dir / "translations_zh.txt").write_text(zh_text, encoding="utf-8")
+        if req.open_folder and os.name == "nt":
+            try:
+                os.startfile(str(out_dir))
+            except Exception:
+                pass
         return count
 
     saved_count = await asyncio.to_thread(_write_files)
-    return {"saved": saved_count, "output_folder": str(out_dir)}
+    return {
+        "saved": saved_count,
+        "folder_name": out_dir.name,
+        "output_folder": str(out_dir),
+    }
 
 
 # Mount static frontend assets

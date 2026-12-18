@@ -33,11 +33,11 @@
         <button id="btnPickImages" class="btn btn-secondary" title="选择单张或多张图片">
           <span class="ico">🖼️</span> 选择图片
         </button>
-        <button id="btnPickFolderUpload" class="btn btn-secondary" title="选择整个文件夹中的所有图片">
+        <button id="btnPickFolderUpload" class="btn btn-secondary" title="选择单个文件夹上传（可多次点击追加多个文件夹，或直接拖入多个文件夹）">
           <span class="ico">📁</span> 选择文件夹
         </button>
-        <button id="btnLocalFolderModal" class="btn btn-ghost" title="直接读取本机磁盘文件夹路径，支持保存回原目录">
-          <span class="ico">📂</span> 本地路径导入
+        <button id="btnLocalFolderModal" class="btn btn-secondary" title="一次选择多个本机磁盘文件夹批量翻译，导出时自动保留各文件夹分类">
+          <span class="ico">📂</span> 多文件夹导入
         </button>
       </div>
 
@@ -71,11 +71,11 @@
           <span class="ico">📦</span> 导出结果 <span class="caret">▾</span>
         </button>
         <div id="exportDropdown" class="dropdown-menu hidden">
-          <button id="btnExportZip" class="dropdown-item">
-            <span>🗜️</span> 打包下载 ZIP（译图 + 对照文本）
-          </button>
           <button id="btnSaveToFolder" class="dropdown-item">
-            <span>💾</span> 保存到本机文件夹
+            <span>💾</span> 导出到新文件夹（自动新建文件夹并打开）
+          </button>
+          <button id="btnExportZip" class="dropdown-item">
+            <span>🗜️</span> 打包下载 ZIP（内置独立文件夹 + 对照文本）
           </button>
           <div class="dropdown-sep"></div>
           <button id="btnExportAllMd" class="dropdown-item">
@@ -173,8 +173,8 @@
             </p>
             <div class="empty-actions">
               <button id="emptyPickImages" class="btn btn-primary btn-lg">🖼️ 选择单张 / 多张图片</button>
-              <button id="emptyPickFolder" class="btn btn-secondary btn-lg">📁 选择整个文件夹</button>
-              <button id="emptyLocalPath" class="btn btn-ghost btn-lg">📂 输入本机文件夹路径</button>
+              <button id="emptyPickFolder" class="btn btn-secondary btn-lg">📁 选择文件夹</button>
+              <button id="emptyLocalPath" class="btn btn-secondary btn-lg">📂 选择多个文件夹</button>
             </div>
             <div class="empty-pills">
               <span class="pill">免费本地 OCR</span>
@@ -406,27 +406,43 @@
     </div>
   </div>
 
-  <!-- Local Folder Import Modal -->
+  <!-- Multi-Folder Local Import Modal -->
   <div id="folderModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="folderTitle">
     <div class="modal-backdrop" data-close="folderModal"></div>
-    <div class="modal-dialog">
+    <div class="modal-dialog modal-lg">
       <div class="modal-header">
-        <h2 id="folderTitle">📂 从本机文件夹批量导入</h2>
+        <h2 id="folderTitle">📂 多文件夹批量导入</h2>
         <button class="btn btn-icon-sm" data-close="folderModal">✕</button>
       </div>
       <div class="modal-body">
-        <p class="modal-desc">直接扫描本机磁盘上的文件夹（不会复制原图），支持包含子文件夹，翻译后可一键保存回原目录下的 <code>translated_zh</code> 文件夹。</p>
+        <p class="modal-desc">
+          可一次添加<strong>多个本机文件夹</strong>进行批量翻译（也支持直接在窗口里一次拖入多个文件夹）。导出时会自动新建独立输出文件夹，并按原文件夹分目录存放译图。
+        </p>
+
+        <div class="folder-picker-bar">
+          <button id="btnBrowseNativeFolder" type="button" class="btn btn-primary">
+            ➕ 添加本机文件夹...
+          </button>
+          <span class="folder-count-hint">已选 <strong id="selectedFolderCount">0</strong> 个文件夹</span>
+          <button id="btnClearFolderList" type="button" class="btn-text-danger hidden">清空列表</button>
+        </div>
+
+        <div id="selectedFolderList" class="selected-folder-list">
+          <div class="folder-list-empty">点击上方「➕ 添加本机文件夹」可连续添加多个文件夹，或在下方粘贴路径（每行一个）。</div>
+        </div>
+
         <div class="field">
-          <label for="inputLocalFolderPath">文件夹路径</label>
-          <div class="input-with-btn">
-            <input id="inputLocalFolderPath" type="text" placeholder="例如：D:\Pictures\Manga 或点击右侧浏览" />
-            <button id="btnBrowseNativeFolder" type="button" class="btn btn-secondary">浏览...</button>
+          <label for="inputLocalFolderPath">或直接粘贴文件夹路径（支持一次粘贴多个，每行一个）</label>
+          <div class="folder-paste-row">
+            <textarea id="inputLocalFolderPath" class="folder-paste-input" rows="2" placeholder="例如：&#10;D:\Manga\Vol01&#10;D:\Manga\Vol02"></textarea>
+            <button id="btnAddTypedFolders" type="button" class="btn btn-secondary">加入列表</button>
           </div>
         </div>
+
         <div class="checkbox-row">
           <label class="checkbox-label">
             <input id="chkRecursive" type="checkbox" checked />
-            <span>包含子文件夹中的所有图片</span>
+            <span>包含各文件夹下的子文件夹图片</span>
           </label>
           <label class="checkbox-label">
             <input id="chkAutoStartBatch" type="checkbox" checked />
@@ -436,7 +452,7 @@
       </div>
       <div class="modal-footer">
         <button class="btn btn-secondary" data-close="folderModal">取消</button>
-        <button id="btnConfirmImportFolder" class="btn btn-primary">扫描并导入</button>
+        <button id="btnConfirmImportFolder" class="btn btn-primary">扫描并导入全部</button>
       </div>
     </div>
   </div>

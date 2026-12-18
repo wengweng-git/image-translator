@@ -12,6 +12,7 @@ const state = {
   batchRunning: false,
   batchStopRequested: false,
   dirtyBlocks: false,
+  selectedLocalFolders: [],
 };
 
 const LLM_PRESETS = {
@@ -146,13 +147,76 @@ async function uploadFiles(fileEntries) {
   }
 }
 
-async function importLocalFolder() {
-  const folderPath = $("inputLocalFolderPath").value.trim();
+function addLocalFolderPaths(paths) {
+  let addedCount = 0;
+  for (const raw of paths) {
+    const cleaned = String(raw || "").trim().replace(/^["']|["']$/g, "");
+    if (!cleaned) continue;
+    const exists = state.selectedLocalFolders.some((p) => p.toLowerCase() === cleaned.toLowerCase());
+    if (!exists) {
+      state.selectedLocalFolders.push(cleaned);
+      addedCount += 1;
+    }
+  }
+  renderSelectedFolderList();
+  return addedCount;
+}
+
+function renderSelectedFolderList() {
+  const listEl = $("selectedFolderList");
+  const countEl = $("selectedFolderCount");
+  const clearBtn = $("btnClearFolderList");
+  const folders = state.selectedLocalFolders;
+
+  if (countEl) countEl.textContent = String(folders.length);
+  if (clearBtn) clearBtn.classList.toggle("hidden", folders.length === 0);
+  if (!listEl) return;
+
+  if (!folders.length) {
+    listEl.innerHTML = `<div class="folder-list-empty">点击上方「➕ 添加本机文件夹」可连续添加多个文件夹，或在下方粘贴路径（每行一个）。</div>`;
+    return;
+  }
+
+  listEl.innerHTML = "";
+  folders.forEach((fpath, idx) => {
+    const row = document.createElement("div");
+    row.className = "folder-tag-row";
+
+    const pathSpan = document.createElement("span");
+    pathSpan.className = "folder-tag-path";
+    pathSpan.textContent = `📁 ${fpath}`;
+    pathSpan.title = fpath;
+
+    const rmBtn = document.createElement("button");
+    rmBtn.type = "button";
+    rmBtn.className = "folder-tag-remove";
+    rmBtn.title = "移除该文件夹";
+    rmBtn.textContent = "✕";
+    rmBtn.addEventListener("click", () => {
+      state.selectedLocalFolders.splice(idx, 1);
+      renderSelectedFolderList();
+    });
+
+    row.appendChild(pathSpan);
+    row.appendChild(rmBtn);
+    listEl.appendChild(row);
+  });
+}
+
+async function importLocalFolders() {
+  const typedRaw = $("inputLocalFolderPath").value.trim();
+  if (typedRaw) {
+    const lines = typedRaw.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    addLocalFolderPaths(lines);
+    $("inputLocalFolderPath").value = "";
+  }
+
+  const folderPaths = [...state.selectedLocalFolders];
   const recursive = $("chkRecursive").checked;
   const autoStart = $("chkAutoStartBatch").checked;
 
-  if (!folderPath) {
-    showToast("请先输入或浏览选择文件夹路径", "error");
+  if (!folderPaths.length) {
+    showToast("请至少添加一个文件夹（点击「添加本机文件夹」或粘贴路径）", "error");
     return;
   }
 
@@ -161,14 +225,14 @@ async function importLocalFolder() {
   btn.textContent = "正在扫描...";
 
   try {
-    const data = await apiJson("/api/import-folder", {
+    const data = await apiJson("/api/import-folders", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ folder_path: folderPath, recursive }),
+      body: JSON.stringify({ folder_paths: folderPaths, recursive }),
     });
     const added = data.items || [];
     if (!added.length) {
-      showToast("该文件夹中没有找到支持的图片文件", "error");
+      showToast("所选文件夹中没有找到支持的图片文件", "error");
       return;
     }
     for (const item of added) {
@@ -176,9 +240,13 @@ async function importLocalFolder() {
     }
     state.activeId = added[0].id;
     state.zoom = null;
+    state.selectedLocalFolders = [];
+    renderSelectedFolderList();
     closeModal("folderModal");
     renderAll();
-    showToast(`已从文件夹导入 ${added.length} 张图片`, "success");
+
+    const missNote = data.missing && data.missing.length ? `（跳过 ${data.missing.length} 个无效路径）` : "";
+    showToast(`已从 ${data.folder_count} 个文件夹导入共 ${added.length} 张图片${missNote}`, "success", 3600);
 
     if (autoStart) {
       translateBatch(added.map((it) => it.id));
@@ -187,7 +255,7 @@ async function importLocalFolder() {
     showToast(err.message, "error");
   } finally {
     btn.disabled = false;
-    btn.textContent = "扫描并导入";
+    btn.textContent = "扫描并导入全部";
   }
 }
 
@@ -823,9 +891,9 @@ async function saveToLocalFolder() {
     const res = await apiJson("/api/save-to-folder", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ output_folder: chosen }),
+      body: JSON.stringify({ output_folder: chosen, open_folder: true }),
     });
-    showToast(`已保存 ${res.saved} 张译图及文本到：${res.output_folder}`, "success", 4500);
+    showToast(`已新建文件夹「${res.folder_name}」并保存 ${res.saved} 张译图：${res.output_folder}`, "success", 5200);
   } catch (err) {
     showToast(`保存失败：${err.message}`, "error");
   }
@@ -940,18 +1008,37 @@ function initEvents() {
     if (files.length) uploadFiles(files);
   });
 
-  // Native folder picker in local folder modal
+  // Multi-folder picker inside modal
   $("btnBrowseNativeFolder").addEventListener("click", async () => {
     try {
       const res = await apiJson("/api/pick-folder", { method: "POST" });
       if (res.folder_path) {
-        $("inputLocalFolderPath").value = res.folder_path;
+        const added = addLocalFolderPaths([res.folder_path]);
+        if (added) {
+          showToast("已加入列表，可继续点击添加更多文件夹", "success", 2000);
+        } else {
+          showToast("该文件夹已在列表中", "info", 1800);
+        }
       }
     } catch (err) {
-      showToast("无法打开系统文件夹窗口，请直接粘贴路径", "info");
+      showToast("无法打开系统文件夹窗口，请在下方直接粘贴路径", "info");
     }
   });
-  $("btnConfirmImportFolder").addEventListener("click", importLocalFolder);
+  $("btnAddTypedFolders").addEventListener("click", () => {
+    const raw = $("inputLocalFolderPath").value.trim();
+    if (!raw) return;
+    const lines = raw.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    const added = addLocalFolderPaths(lines);
+    $("inputLocalFolderPath").value = "";
+    if (added) {
+      showToast(`已添加 ${added} 个文件夹到列表`, "success", 1800);
+    }
+  });
+  $("btnClearFolderList").addEventListener("click", () => {
+    state.selectedLocalFolders = [];
+    renderSelectedFolderList();
+  });
+  $("btnConfirmImportFolder").addEventListener("click", importLocalFolders);
 
   // Quick source language selector in topbar
   $("quickSourceLang").addEventListener("change", async (e) => {

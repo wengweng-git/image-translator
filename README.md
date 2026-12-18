@@ -18,10 +18,10 @@ An out-of-the-box local Web application for **multilingual image text translatio
 
 ### 核心功能
 
-- **多种导入方式**
-  - 选择单张 / 多张图片，或直接拖拽图片与文件夹到页面。
-  - 浏览器选择整个文件夹批量上传。
-  - **本机路径导入**：直接调用系统文件夹选择框扫描磁盘目录（支持子文件夹），翻译完成后可一键保存到本机指定目录或原目录下的 `translated_zh`。
+- **多种导入方式（支持多文件夹）**
+  - 选择单张 / 多张图片，或直接一次性拖拽多张图片、多个文件夹到页面。
+  - 浏览器选择文件夹上传（可多次点击连续追加多个文件夹）。
+  - **多文件夹导入**：在弹窗中连续点击「添加本机文件夹」（或每行粘贴一个路径）一次性导入多个目录（支持子文件夹），自动按原文件夹名分类管理。
 - **免费离线 OCR + 免 Key 自动翻译**
   - 内置 **RapidOCR v3（PP-OCRv6）** 本地离线识别，原生覆盖英语、日语、韩语及数十种拉丁/欧洲语言，首次运行自动缓存模型到本地，后续完全离线运行。
   - 智能版面重组：横排文档/截图自动合并段落行；竖排图片/日漫支持同列拼接、对话气泡从右向左（RTL）合并与振假名擦除。
@@ -35,7 +35,7 @@ An out-of-the-box local Web application for **multilingual image text translatio
   - 3 种渲染风格：**智能融合背景**（纯色/气泡无痕填充 + 复杂照片 OpenCV 修复）、**纯色遮罩覆盖**、**半透明气泡标签**。
   - 自动发现并调用本机中文字体（微软雅黑、思源黑体、黑体、宋体、楷体等），支持横排/竖排自适应字号排版。
   - 支持「中文译图 / 滑动对比 / 并排对比 / 仅看原图」、文字框双向定位、右侧逐条手动改译文并实时重新渲染。
-  - 支持单张下载、打包导出 ZIP（译图 + 双语 Markdown + 纯中文 TXT）或保存到本机文件夹。
+  - 支持单张下载、**导出到新文件夹**（在目标目录下自动新建独立文件夹，多文件夹翻译自动按原目录分子文件夹存放并自动打开）或打包下载 ZIP（ZIP 内置独立顶层文件夹 + 双语 Markdown + 纯中文 TXT）。
 
 ### 环境要求
 
@@ -65,10 +65,10 @@ python -m venv .venv
 
 1. 打开浏览器访问 `http://127.0.0.1:8765`。
 2. 在顶部工具栏选择 **原文语言**（默认「自动识别」，支持英/日/韩/法/德/西/俄等多种外文；翻译日漫建议直接选「日语 / 漫画」）。
-3. 点击 **「选择图片」**、**「选择文件夹」**、**「本地路径导入」**，或直接拖入图片/文件夹。
+3. 点击 **「选择图片」**、**「选择文件夹」**、**「多文件夹导入」**，或直接一次性拖入多张图片 / 多个文件夹。
 4. 点击 **「全部翻译」**（单图导入会自动开始翻译），在中间画布查看中文译图，可随时切换「滑动对比 / 并排对比」。
 5. 如需微调某句译文，在右侧面板直接编辑文字（或勾选「不覆盖」），点击 **「应用修改并重新渲染图片」** 即可即时更新。
-6. 点击顶部 **「导出结果」** 打包下载 ZIP 或保存到本机文件夹。
+6. 点击顶部 **「导出结果」**：选择「导出到新文件夹」会在你选中的目录下自动新建独立文件夹存放所有译图与对照文本（并自动打开该文件夹）；选择「打包下载 ZIP」也会内置独立顶层文件夹，解压不散乱。
 
 ### 翻译接口费用与网络说明（免费 vs 大模型 API）
 
@@ -116,10 +116,10 @@ python -m venv .venv
 
 ### Key Features
 
-- **Flexible Input Options**
-  - Upload single or multiple images, drag-and-drop files or folders directly into the browser window.
-  - Upload an entire folder via browser folder picker.
-  - **Local Folder Import**: Use the native OS folder dialog to scan a local directory (recursively) without duplicating files, and save translated outputs straight back to a local folder (`translated_zh`).
+- **Flexible Input Options (Multi-Folder Ready)**
+  - Upload single or multiple images, or drag-and-drop multiple files and multiple folders directly into the browser window at once.
+  - Upload folders via browser picker (appends seamlessly so you can queue multiple folders).
+  - **Multi-Folder Local Import**: Add multiple local directories in one modal (via native OS folder picker or by pasting multiple paths, one per line) with recursive subfolder scanning and folder-name preservation.
 - **Offline Local OCR + Free Out-of-the-Box Translation**
   - Powered by local **RapidOCR v3 (PP-OCRv6)** on CPU — supports English, Japanese, Korean, French, German, Spanish, Russian, and dozens of other languages. Models are cached locally after the first run.
   - Smart layout grouping: merges adjacent horizontal lines for documents/screenshots/posters, plus specialized vertical column stitching, RTL speech-bubble merging, and furigana erasing for manga.
@@ -132,7 +132,7 @@ python -m venv .venv
 - **In-Place Chinese Rendering & Interactive Editing**
   - Three rendering styles: **Smart Blend** (seamless color fill for uniform bubbles/UI + OpenCV Telea inpainting for textured photos), **Solid Mask**, and **Translucent Pill Overlay**.
   - Automatic system CJK font discovery and binary-search font sizing for both horizontal and vertical boxes.
-  - Interactive viewer with **Translated / Before-After Slider / Side-by-Side / Original** modes, optional numbered box overlay, inline translation editing with instant re-render, and ZIP / Markdown / TXT / local-folder export.
+  - Interactive viewer with **Translated / Before-After Slider / Side-by-Side / Original** modes, optional numbered box overlay, inline translation editing with instant re-render, and clean **dedicated-folder export** (both local-folder save and ZIP archives automatically create a dedicated top-level folder and preserve per-folder subdirectories).
 
 ### Requirements
 

@@ -1177,6 +1177,84 @@ button, input, select, textarea {
 }
 .input-with-btn input { flex: 1; }
 
+/* Multi-folder picker */
+.folder-picker-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.folder-count-hint {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  margin-right: auto;
+}
+.selected-folder-list {
+  max-height: 170px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface-2);
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.folder-list-empty {
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--text-muted);
+  padding: 14px 8px;
+}
+.folder-tag-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+}
+.folder-tag-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+.folder-tag-remove {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+.folder-tag-remove:hover {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+.folder-paste-row {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+}
+.folder-paste-input {
+  flex: 1;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  resize: vertical;
+  font-size: 12.5px;
+  line-height: 1.45;
+  outline: none;
+}
+.folder-paste-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
 .checkbox-row {
   display: flex;
   flex-direction: column;
