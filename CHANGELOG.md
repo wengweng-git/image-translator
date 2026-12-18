@@ -8,6 +8,9 @@ All notable changes to **Image Translator (图译)** are documented in this file
 ## 2026-12-18
 
 ### 新增与优化 / Added & Improved
+- **关闭浏览器与重启服务自动清理临时缓存**
+  - 前端在关闭浏览器标签页时通过 `pagehide` + `sendBeacon("/api/session-close")` 通知后端，延迟 3.5 秒自动清空未导出的临时上传副本（`data/uploads/`）与译图缓存（`data/rendered/`）；若只是按 F5 刷新页面会自动取消清理，不丢失当前进度；同时在服务启动和退出时自动清理历史残留缓存，避免占用硬盘空间。
+  - Added automatic temp-cache cleanup on browser close (`pagehide` + `sendBeacon` with a 3.5s F5-reload grace period) and on server startup/shutdown so unexported cache files in `data/uploads/` and `data/rendered/` never pile up on disk.
 - **多页上下文联译 & 全本剧本回填**
   - 新增 `POST /api/items/{id}/ocr`（仅提取文字）、`POST /api/batch-context-translate`（多页连续对话打包跨页上下文联译 + 自动维护人物译名表 `glossary`）、`POST /api/batch-script`（生成带专业汉化提示词的全本 `[#编号]` 剧本）与 `POST /api/batch-apply-script`（一键回填外部 AI 译文并批量渲染全部图片）。
   - 顶部新增 **「🎬 跨页联译」** 弹窗，同时支持「大模型全自动跨页联译」与「零 API Key 复制剧本给网页版 ChatGPT/Gemini/Claude/DeepSeek 翻译后一键回填」。

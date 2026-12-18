@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import atexit
+from contextlib import asynccontextmanager
 import io
 import os
 import re
@@ -45,7 +47,75 @@ STATIC_DIR = BASE_DIR / "static"
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 RENDER_DIR.mkdir(parents=True, exist_ok=True)
 
-app = FastAPI(title="图译 · 图片文字中文翻译", version="1.0.0")
+# In-memory store for current session items
+_STATE_LOCK = threading.Lock()
+_SETTINGS = load_settings()
+_ITEMS: Dict[str, Dict[str, Any]] = {}
+_ITEM_ORDER: List[str] = []
+_CLEANUP_TIMER: Optional[threading.Timer] = None
+
+
+def _purge_all_temp_cache() -> int:
+    """Clear in-memory session state and remove all temporary files in data/uploads and data/rendered."""
+    global _CLEANUP_TIMER
+    with _STATE_LOCK:
+        if _CLEANUP_TIMER is not None:
+            _CLEANUP_TIMER.cancel()
+            _CLEANUP_TIMER = None
+        _ITEMS.clear()
+        _ITEM_ORDER.clear()
+
+    removed = 0
+    for directory in (UPLOAD_DIR, RENDER_DIR):
+        if not directory.exists():
+            continue
+        for p in directory.iterdir():
+            try:
+                if p.is_file() or p.is_symlink():
+                    p.unlink(missing_ok=True)
+                    removed += 1
+                elif p.is_dir():
+                    shutil.rmtree(p, ignore_errors=True)
+                    removed += 1
+            except Exception:
+                pass
+    return removed
+
+
+def _cancel_deferred_cleanup() -> None:
+    global _CLEANUP_TIMER
+    with _STATE_LOCK:
+        if _CLEANUP_TIMER is not None:
+            _CLEANUP_TIMER.cancel()
+            _CLEANUP_TIMER = None
+
+
+def _schedule_deferred_cleanup(delay_seconds: float = 3.5) -> None:
+    """Schedule temp cache wipe after browser close; cancelled automatically if the page merely reloaded."""
+    global _CLEANUP_TIMER
+    with _STATE_LOCK:
+        if _CLEANUP_TIMER is not None:
+            _CLEANUP_TIMER.cancel()
+        timer = threading.Timer(delay_seconds, _purge_all_temp_cache)
+        timer.daemon = True
+        timer.start()
+        _CLEANUP_TIMER = timer
+
+
+atexit.register(_purge_all_temp_cache)
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    # Wipe any orphaned temp cache left over from previous sessions on startup
+    _purge_all_temp_cache()
+    try:
+        yield
+    finally:
+        _purge_all_temp_cache()
+
+
+app = FastAPI(title="图译 · 图片文字中文翻译", version="1.0.0", lifespan=_lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -53,12 +123,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-# In-memory store for current session items
-_STATE_LOCK = threading.Lock()
-_SETTINGS = load_settings()
-_ITEMS: Dict[str, Dict[str, Any]] = {}
-_ITEM_ORDER: List[str] = []
 
 
 def _sanitize_rel_path(name: str) -> str:
@@ -385,9 +449,18 @@ async def upload_images_api(
 
 @app.get("/api/items")
 def list_items_api() -> Dict[str, Any]:
+    # Browser is active (or just finished F5 reload) -> cancel any pending tab-close cleanup
+    _cancel_deferred_cleanup()
     with _STATE_LOCK:
         items = [_item_public_view(_ITEMS[iid]) for iid in _ITEM_ORDER if iid in _ITEMS]
     return {"items": items}
+
+
+@app.post("/api/session-close")
+def session_close_api() -> Dict[str, Any]:
+    """Triggered via navigator.sendBeacon when browser tab/window closes; clears cache after brief reload grace period."""
+    _schedule_deferred_cleanup(delay_seconds=3.5)
+    return {"scheduled": True}
 
 
 @app.delete("/api/items/{item_id}")
@@ -404,13 +477,8 @@ def delete_item_api(item_id: str) -> Dict[str, Any]:
 
 @app.delete("/api/items")
 def clear_items_api() -> Dict[str, Any]:
-    with _STATE_LOCK:
-        all_items = list(_ITEMS.values())
-        _ITEMS.clear()
-        _ITEM_ORDER.clear()
-    for it in all_items:
-        _cleanup_item_files(it)
-    return {"cleared": len(all_items)}
+    removed = _purge_all_temp_cache()
+    return {"cleared": removed}
 
 
 @app.get("/api/items/{item_id}/original")
@@ -1036,6 +1104,7 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 @app.get("/")
 def serve_index() -> FileResponse:
+    _cancel_deferred_cleanup()
     return FileResponse(str(STATIC_DIR / "index.html"))
 
 

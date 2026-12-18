@@ -1459,6 +1459,14 @@ function initEvents() {
     const item = getActiveItem();
     if (item && !state.zoom) applyZoomToFrame(item);
   });
+
+  // Automatically clear temporary server cache when closing browser/tab
+  // (3.5s backend grace window ensures F5 page refresh does NOT clear active work)
+  window.addEventListener("pagehide", () => {
+    if (navigator.sendBeacon) {
+      navigator.sendBeacon("/api/session-close");
+    }
+  });
 }
 
 /* ===== Boot ===== */
