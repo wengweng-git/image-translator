@@ -198,8 +198,10 @@ python app.py --host 127.0.0.1 --port 8765
 image-translator/
 ├── app.py                  # FastAPI server & REST endpoints / 本地 Web 服务与接口
 ├── start.bat               # Windows one-click launcher / Windows 一键启动脚本
+├── git_sync.bat            # Windows Git commit & push helper / Windows 一键提交推送脚本
 ├── requirements.txt        # Python dependencies / Python 依赖清单
 ├── .gitignore              # Ignores .venv, config.json, data/, exports/
+├── CHANGELOG.md            # Bilingual version history / 中英文更新日志
 ├── README.md               # Bilingual documentation / 中英文使用说明
 ├── backend/
 │   ├── config.py           # Settings persistence & font discovery / 配置读写与字体发现
@@ -211,6 +213,19 @@ image-translator/
     ├── styles.css          # Light & dark responsive theme / 浅色与深色样式
     └── app.js              # Interactive viewer, batch queue & export / 前端交互逻辑
 ```
+
+## Changelog & Git Sync / 更新日志与 Git 同步
+
+- 完整版本更新历史请查看：[CHANGELOG.md](CHANGELOG.md)
+- 日常更新代码后，如需快速提交并推送到 GitHub：
+  - **Windows 一键方式**：双击项目目录下的 `git_sync.bat`（自动读取本机系统代理、展示变更文件清单、输入提交说明后自动完成 `add / commit / push`，且受 `.gitignore` 保护不会上传密钥或本地图片）。
+  - **命令行方式**：
+    ```bash
+    git status
+    git add .
+    git commit -m "feat: your update summary"
+    git push origin main
+    ```
 
 ## License / 开源协议
 
