@@ -170,7 +170,7 @@ class SaveToFolderRequest(BaseModel):
 
 @app.get("/api/health")
 def health_check() -> Dict[str, Any]:
-    return {"status": "ok", "items": len(_ITEMS)}
+    return {"status": "ok", "app": "image-translator", "items": len(_ITEMS)}
 
 
 @app.get("/api/settings")
@@ -706,19 +706,30 @@ def _open_browser_later(url: str) -> None:
         pass
 
 
+def _find_available_port(host: str, preferred_port: int) -> int:
+    import socket
+
+    for port in range(preferred_port, preferred_port + 50):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            if s.connect_ex((host, port)) != 0:
+                return port
+    return preferred_port
+
+
 if __name__ == "__main__":
     import argparse
     import uvicorn
 
     parser = argparse.ArgumentParser(description="图译 · 本地图片翻译 Web 应用")
     parser.add_argument("--host", default="127.0.0.1", help="监听地址")
-    parser.add_argument("--port", type=int, default=8765, help="监听端口")
+    parser.add_argument("--port", type=int, default=18765, help="监听端口")
     parser.add_argument("--no-browser", action="store_true", help="启动时不自动打开浏览器")
     args = parser.parse_args()
 
-    url = f"http://{args.host}:{args.port}"
+    actual_port = _find_available_port(args.host, args.port)
+    url = f"http://{args.host}:{actual_port}"
     print(f"\n  图译 (Image Translator) 已启动：{url}\n")
     if not args.no_browser:
         threading.Thread(target=_open_browser_later, args=(url,), daemon=True).start()
 
-    uvicorn.run(app, host=args.host, port=args.port, log_level="info")
+    uvicorn.run(app, host=args.host, port=actual_port, log_level="info")

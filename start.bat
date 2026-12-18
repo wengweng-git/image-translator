@@ -2,6 +2,7 @@
 setlocal
 cd /d "%~dp0"
 
+set "PORT=18765"
 set "VENV_PY=%~dp0.venv\Scripts\python.exe"
 
 if not exist "%VENV_PY%" (
@@ -21,20 +22,20 @@ if not exist "%VENV_PY%" (
     )
 )
 
-"%VENV_PY%" -c "import socket, sys; s = socket.socket(); s.settimeout(0.5); r = s.connect_ex(('127.0.0.1', 8765)); s.close(); sys.exit(0 if r == 0 else 1)"
+"%VENV_PY%" -c "import json, sys, urllib.request; req=urllib.request.urlopen('http://127.0.0.1:%PORT%/api/health', timeout=0.8); data=json.loads(req.read().decode()); sys.exit(0 if data.get('app')=='image-translator' else 1)" 2>nul
 if not errorlevel 1 (
-    echo [图译] 服务已在运行，正在打开浏览器 http://127.0.0.1:8765 ...
-    start "" "http://127.0.0.1:8765"
+    echo [图译] 服务已在运行，正在打开浏览器 http://127.0.0.1:%PORT% ...
+    start "" "http://127.0.0.1:%PORT%"
     ping -n 2 127.0.0.1 >nul
     exit /b 0
 )
 
 echo ==============================================
 echo   图译 (Image Translator) 正在启动...
-echo   浏览器将自动打开 http://127.0.0.1:8765
+echo   浏览器将自动打开 http://127.0.0.1:%PORT%
 echo   关闭此窗口即可停止服务
 echo ==============================================
 echo.
 
-"%VENV_PY%" app.py --host 127.0.0.1 --port 8765
+"%VENV_PY%" app.py --host 127.0.0.1 --port %PORT%
 pause

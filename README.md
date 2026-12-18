@@ -47,7 +47,7 @@ An out-of-the-box local Web application for **multilingual image text translatio
 #### 方式一：Windows 一键双击（推荐）
 直接双击项目目录中的 `start.bat`：
 - 首次运行会自动创建 `.venv` 虚拟环境并安装 `requirements.txt` 依赖（使用清华镜像源）。
-- 启动后会自动在默认浏览器打开 `http://127.0.0.1:8765`。
+- 启动后会自动在默认浏览器打开 `http://127.0.0.1:18765`。
 
 #### 方式二：命令行手动启动
 ```powershell
@@ -58,12 +58,12 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 
 # 3. 启动本地 Web 服务
-.\.venv\Scripts\python.exe app.py --host 127.0.0.1 --port 8765
+.\.venv\Scripts\python.exe app.py --host 127.0.0.1 --port 18765
 ```
 
 ### 使用流程
 
-1. 打开浏览器访问 `http://127.0.0.1:8765`。
+1. 打开浏览器访问 `http://127.0.0.1:18765`。
 2. 在顶部工具栏选择 **原文语言**（默认「自动识别」，支持英/日/韩/法/德/西/俄等多种外文；翻译日漫建议直接选「日语 / 漫画」）。
 3. 点击 **「选择图片」**、**「选择文件夹」**、**「多文件夹导入」**，或直接一次性拖入多张图片 / 多个文件夹。
 4. 点击 **「全部翻译」**（单图导入会自动开始翻译），在中间画布查看中文译图，可随时切换「滑动对比 / 并排对比」。
@@ -144,7 +144,7 @@ python -m venv .venv
 #### Option 1: Windows One-Click Launcher (Recommended)
 Double-click `start.bat` in the project folder:
 - Automatically creates `.venv` and installs dependencies on first launch.
-- Starts the local server and opens `http://127.0.0.1:8765` in your browser.
+- Starts the local server and opens `http://127.0.0.1:18765` in your browser.
 
 #### Option 2: Run via CLI
 ```bash
@@ -158,12 +158,12 @@ python -m venv .venv
 source .venv/bin/activate && pip install -r requirements.txt
 
 # 3. Start the server
-python app.py --host 127.0.0.1 --port 8765
+python app.py --host 127.0.0.1 --port 18765
 ```
 
 ### Usage
 
-1. Open `http://127.0.0.1:8765` in your browser.
+1. Open `http://127.0.0.1:18765` in your browser.
 2. Select the **source language** from the top bar (**Auto-detect** by default, supporting English, Japanese, Korean, French, German, Spanish, Russian, etc.; pick **Japanese / Manga** for vertical comics).
 3. Import images via **Select Images**, **Select Folder**, **Multi-Folder Import** (add multiple local directories at once), or drag-and-drop multiple files/folders directly onto the page.
 4. Click **Translate All** to process the queue. Switch between **Translated**, **Slider Compare**, and **Side-by-Side** views in the center stage.

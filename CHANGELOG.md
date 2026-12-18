@@ -15,6 +15,9 @@ All notable changes to **Image Translator (图译)** are documented in this file
   - 「导出到新文件夹」会在目标目录下自动创建独立文件夹（单文件夹命名为 `<目录名>_中文译图`，多文件夹命名为 `图译结果_YYYYMMDD_HHMMSS` 并保留各自子目录），保存后自动打开该文件夹。
   - 「打包下载 ZIP」自动内置一层顶层文件夹，避免解压散落文件。
   - Both local-folder export and ZIP export now wrap outputs inside a clean dedicated top-level folder (preserving subfolders for multi-folder batches) and auto-open the created folder on Windows.
+- **端口防冲突与启动校验**
+  - 默认端口调整为 `18765`，`/api/health` 增加应用身份标识 `image-translator`，`start.bat` 启动前校验身份且端口被其他程序占用时自动顺延空闲端口，彻底避免误打开其他本地服务。
+  - Switched default port to `18765`, added `"app": "image-translator"` identity verification in `/api/health`, and auto-fallback to the next free port to prevent port conflicts with other local servers.
 - **更新中英文文档 (`df2232e`)**
   - 同步更新 `README.md` 中英文使用步骤与功能说明。
 
